@@ -3,8 +3,16 @@
 # Sunny's tools/deploy.sh). Run in the hPanel terminal:
 #     bash /data/emi/deploy/deploy.sh            # pull + copy what Emi reads + send-blocked check
 #     bash /data/emi/deploy/deploy.sh --tests    # same + the full unit suite (needed when Python changed)
+#     bash /data/emi/deploy/deploy.sh --force    # overwrite workspace files edited on the host (step 1b), after the
+#                                                # dev has brought what they say into the repo
 # Steps, as the dev does them by hand (memory/2026-11-2x "deployed on hotpink-bee"):
 #   1. tracked files in /data/emi must be clean (else stop: DIRTY);
+#   1b. the workspace copies must be what the last deploy put there (else stop: WS_EDITED, before any pull): every file
+#      this script copies is compared with its version at the commit in $WS/DEPLOYED_VERSION (HEAD when there is
+#      none). Added 2026-12-10: Karen's 08/12 rules (VCC to front office, acknowledgement auto-send) were written straight
+#      into workspace-emi's AGENTS.md and skills/department-forwards.md, never into the repo, and deploy 7e18dae copied
+#      the repo's versions over them without a word. A file edited on the host is brought into the repo first; then
+#      deploy, or --force when the host edit is to be dropped (the old copy still goes to the backup);
 #   2. git pull --ff-only, the new commits listed;
 #   3. the files Emi reads are copied into the workspace only when they differ — SOUL / IDENTITY / USER / AGENTS /
 #      schedule.md, skills/, docs/rate-knowledge/ — the old copy kept in /data/emi-ws-backup-<stamp>/, each file
@@ -14,13 +22,21 @@
 #   5. `tools.acceptance send-blocked` (every send endpoint refused) — and with --tests the unit suite, its log in
 #      /data/emi-logs/test-<commit>.txt. If Python can't run from this terminal, the step says SKIPPED: run it from
 #      Emi's chat; the files are already copied.
-# Exit: 0 ok, 2 pull failed, 3 repo / workspace missing, 5 dirty checkout, 6 send-blocked or tests FAILED.
+# Exit: 0 ok, 2 pull failed, 3 repo / workspace missing, 5 dirty checkout, 6 send-blocked or tests FAILED,
+#       7 workspace files edited on the host (WS_EDITED).
 # Env (tests on a dev machine): EMI_REPO, EMI_WS, EMI_BACKUP_ROOT, EMI_LOGS, EMI_NO_PULL=1.
 # The body is one function, so bash has read all of it before `git pull` replaces this file.
 main() {
   set -uo pipefail
-  local REPO WS BKROOT LOGS STAMP BK OLD NEW out f rel src dst a b n_changed=0 n_new=0 n_removed=0 n_same=0 rc=0 tests=0 py
-  [ "${1:-}" = "--tests" ] && tests=1
+  local REPO WS BKROOT LOGS STAMP BK OLD NEW BASE out f rel src dst a b n_changed=0 n_new=0 n_removed=0 n_same=0 rc=0 tests=0 force=0 py
+  local -a edited=()
+  for f in "$@"; do
+    case "$f" in
+      --tests) tests=1 ;;
+      --force) force=1 ;;
+      *) echo "USAGE: deploy.sh [--tests] [--force]"; return 3 ;;
+    esac
+  done
   REPO="${EMI_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
   WS="${EMI_WS:-/data/.openclaw/workspace-emi}"
   BKROOT="${EMI_BACKUP_ROOT:-/data}"
@@ -35,6 +51,33 @@ main() {
   fi
 
   OLD="$(git -C "$REPO" rev-parse HEAD)"
+
+  # 1b. workspace files edited on the host since the last deploy
+  BASE="$(sed -n 's/^commit: *//p' "$WS/DEPLOYED_VERSION" 2>/dev/null | head -n 1)"
+  if [ -z "$BASE" ] || ! git -C "$REPO" cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE="$OLD"; fi
+  while IFS= read -r rel; do
+    [ -f "$WS/$rel" ] || continue
+    if git -C "$REPO" cat-file -e "$BASE:$rel" 2>/dev/null; then
+      a="$(git -C "$REPO" show "$BASE:$rel" | md5sum | cut -d' ' -f1)"
+      b="$(md5sum < "$WS/$rel" | cut -d' ' -f1)"
+      [ "$a" = "$b" ] || edited+=("$rel")
+    else
+      edited+=("$rel  (không có trong repo ở $(git -C "$REPO" rev-parse --short "$BASE"))")
+    fi
+  done < <(
+    for f in SOUL.md IDENTITY.md USER.md AGENTS.md schedule.md; do echo "$f"; done
+    for d in skills docs/rate-knowledge; do [ -d "$WS/$d" ] && (cd "$WS" && find "$d" -type f ! -name '*.pyc'); done | sort -u
+  )
+  if [ "${#edited[@]}" -gt 0 ]; then
+    if [ "$force" = 1 ]; then
+      echo "WS_EDITED (--force: ghi đè, bản cũ vào backup):"; printf '  %s\n' "${edited[@]}"
+    else
+      echo "WS_EDITED: file trong $WS khác bản đã deploy ($(git -C "$REPO" rev-parse --short "$BASE")) — có người sửa trên host. Dừng, chưa pull:"
+      printf '  %s\n' "${edited[@]}"
+      echo "  Đưa nội dung đó vào repo rồi deploy lại; hoặc --force nếu bỏ bản sửa trên host."
+      return 7
+    fi
+  fi
   if [ "${EMI_NO_PULL:-}" != "1" ]; then
     if ! out="$(git -C "$REPO" pull --ff-only 2>&1)"; then
       echo "PULL_FAILED: $(printf '%s\n' "$out" | tail -n 3 | tr '\n' ' ')"; return 2
