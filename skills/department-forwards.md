@@ -1,8 +1,8 @@
 # Department forwards — who needs to see what
 
-Forwards go to accounting (payment slips, invoices, refunds), the company's VAT address and Palma. Front office gets none: it reads the booking's EZFOLIO notes (dev, 2026-10-30).
+Forwards go to accounting (non-VCC payment slips, invoices, refunds), the company's VAT address and Palma. Front office gets no booking-request forwards because it reads the booking's EZFOLIO notes (dev, 2026-10-30); VCC payment advice is the exception below.
 
-**A payment slip goes out at once (dev, 2026-11-04, on Karen's OK): `forward-slip <id> <note> --ref R --row N`.** It takes no address: accountant@palmahotel.vn alone, nobody pressing send, and Telegram gets a "đã chuyển kế toán" notice with nothing to press. A line `NOT sent: <reason>` means it stayed a normal draft for a person; that's a finished step, I put the reason in the report and don't retry. Every other forward is saved to the Drafts folder for a person to send: invoice and refund requests, VAT chasers, Palma. Forward the original email with its attachments intact; add a short note on top, never edit the original below it.
+**A non-VCC payment slip goes out at once (dev, 2026-11-04, on Karen's OK): `forward-slip <id> <note> --ref R --row N`.** It takes no address: accountant@palmahotel.vn alone, nobody pressing send, and Telegram gets a "đã chuyển kế toán" notice with nothing to press. A line `NOT sent: <reason>` means it stayed a normal draft for a person; that's a finished step, I put the reason in the report and don't retry. Every other forward is saved to the Drafts folder for a person to send: invoice and refund requests, VAT chasers, Palma. Forward the original email with its attachments intact; add a short note on top, never edit the original below it.
 
 **Once per email** (Tracy's audit, 29/10): before a forward, `mail-find` the subject or ref to see whether it is already in Sent Items; `draft-forward` and `forward-slip` refuse a second forward of the same email to the same address (unless the first draft was denied). Never Karen's name in the note.
 
@@ -14,7 +14,7 @@ Forwards go to accounting (payment slips, invoices, refunds), the company's VAT 
 ## Accounting — `accountant@palmahotel.vn` (no "s")
 | Forward | Note on top must include |
 |---|---|
-| Every HAYA payment slip, UNC, remittance, and OTA payout advice (e.g. Citi Paylink for Traveloka) | EZFOLIO **group code** (or "chưa có mã đoàn"), agency/guest, amount on the slip, which payment it is (deposit / balance) |
+| Every non-VCC HAYA payment slip, UNC, remittance, and OTA payout advice (e.g. Citi Paylink for Traveloka) | EZFOLIO **group code** (or "chưa có mã đoàn"), agency/guest, amount on the slip, which payment it is (deposit / balance) |
 | Red invoice (VAT) requests and company invoice details | Group code, company name, tax code, address as given |
 | Refund requests after a cancellation | Group code, amount requested, what the booking's cancellation terms say |
 
@@ -26,8 +26,9 @@ Forwards go to accounting (payment slips, invoices, refunds), the company's VAT 
 - Never state an amount I can't read on the slip. Unreadable = say unreadable.
 - Write the payment as a CHANGE row at the same time (`booking-intake.md`, "One email, one set of rows"); the NEW row is never edited.
 
-## Front office — no forwards (dev, 2026-10-30)
-Front office reads a booking's requests in its EZFOLIO notes, so nothing is forwarded to `haya@haya-hotels.com`; `draft-forward` refuses it. Forwards are for payment slips (accounting), VAT chasers and Palma.
+## Front office — booking requests stay in EZFOLIO notes (dev, 2026-10-30)
+Front office reads booking requests in its EZFOLIO notes, so those are not forwarded to `haya@haya-hotels.com`. **VCC payment advice is a separate exception (Karen, 2026-12-08): do not send or forward VCC emails to accounting; front office charges VCC. Draft the forward of the payment advice to `haya@haya-hotels.com` instead. This instruction alone does not authorize sending; a person sends the draft unless Karen separately directs a specific send. Do not use `forward-slip` for VCC advice.**
+Forwards for non-VCC payments go to accounting; VAT chasers and Palma follow their rules above.
 
 Arrival time or flight, special requests (non-smoking, bed type, floor, quiet room, early check-in / late check-out, set-ups, food), rooming lists and name changes go on the booking's row instead (`booking-intake.md`):
 - `special_requests`: the requests, `;`-separated, in plain words ("Non-smoking room; high floor; large bed; quiet room").
