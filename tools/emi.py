@@ -2486,9 +2486,9 @@ def close_confirmations_of_cancelled(mail, st, tg, rows, ref, n, out=print):
 FRONT_OFFICE = "haya@haya-hotels.com"
 
 
-def check_no_front_office_forward(to):
+def check_no_front_office_forward(to, allow_vcc=False):
     """dev 30/10: front office reads a booking's requests in its EZFOLIO notes, so nothing is forwarded to haya@."""
-    if FRONT_OFFICE in {a.lower() for a in to or []}:
+    if FRONT_OFFICE in {a.lower() for a in to or []} and not allow_vcc:
         raise Refused(f"no forwards to front office ({FRONT_OFFICE}): put the requests in the row's special_requests "
                       "and notes item 5 (a CHANGE row for a booking already on the sheet); front office sees them in "
                       "EZFOLIO (department-forwards.md)")
@@ -2562,7 +2562,15 @@ def check_forward(mail, st, args, to, text, out=print):
     if is_internal(sender) and sender.lower() in [a.lower() for a in to]:
         raise Refused(f"{sender} forwarded this email to us: it already has it. Don't forward it back. Answer the "
                       f"guest or agency with draft-reply --to <the quoted From: address> --cc {sender}")
-    check_no_front_office_forward(to)
+    # Karen's 08/12 VCC routing instruction: only the Mastercard VCC-payment notice may be
+    # drafted to HAYA front office; other front-office forwards remain refused.
+    source = mail.get_message_text(args.message_id)
+    is_vcc_notice = (
+        (source.get("subject") or "").strip().lower() == "payment details from room deal mc tac"
+        and _sender_of(mail, args.message_id).lower() == "incontrol@mastercard.com"
+    )
+    allow_vcc = (is_vcc_notice and {a.lower() for a in to or []} == {FRONT_OFFICE})
+    check_no_front_office_forward(to, allow_vcc=allow_vcc)
     note_pending_same(st, "forward", args.kind, args.ref, to, out=out)
     lower = {a.lower() for a in to}
     for n, r in st.data["reviews"].items():
