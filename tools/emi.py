@@ -2312,7 +2312,7 @@ def draft_reply(mail, st, args, tg=None, out=print, text=None, rows=None, make_i
     if args.kind == "booking_status":
         check_booking_status(rows, args.ref)
     if args.kind == "thanks":
-        check_thanks(text)
+        check_thanks(text, getattr(args, "attach", None))
     if args.kind == "stop_sale_decline":
         leak = check_stop_sale_decline(st, args.ref, text)
         if not getattr(args, "to", ""):
@@ -2457,14 +2457,19 @@ def check_booking_status(rows, ref):
                       "confirmation (draft-confirmation), not a booking_status note")
 
 
-def check_thanks(text):
+def check_thanks(text, attach=None):
     """dev 22/11, on the reply to Trip.com Lodging Support (stop-sale thread): "Email đơn giản cảm ơn Khách thì ko
-    cần phải duyệt. Được auto gửi". A thanks reply is the short courtesy of email-templates.md 9 alone: a thank-you
-    and the sign-off, nothing a person must check. Anything more is --kind reply."""
+    cần phải duyệt. Được auto gửi". Widened by Karen 08/12 (code 10/12): a simple thanks, receipt or acknowledgement
+    with no confirmation, PDF, price, payment or other decision is auto-sent too (email-templates.md 9). Anything
+    more is --kind reply."""
+    if attach:
+        raise Refused("--kind thanks carries no file (Karen 08/12: no PDF in an auto-sent acknowledgement): a reply "
+                      "with a file is --kind reply, or --kind invoice for our proforma. No draft made.")
     why = thanks_refusal(text)
     if why:
-        raise Refused(f"{why}. --kind thanks is only the one-line thank-you of email-templates.md 9 (e.g. 'Thank "
-                      f"you for your email. We look forward to welcoming your guests.'). No draft made.")
+        raise Refused(f"{why}. --kind thanks is only a thank-you or acknowledgement of email-templates.md 9 (e.g. "
+                      f"'Thank you for your email. We look forward to welcoming your guests.', 'We have received your "
+                      f"email regarding booking <ref>, thank you.'). No draft made.")
 
 
 def close_confirmations_of_cancelled(mail, st, tg, rows, ref, n, out=print):
@@ -4961,7 +4966,7 @@ def parser():
                        help="reply, forward, confirmation, cancellation, deposit_reminder, balance_reminder, "
                             "inquiry, request, pickup (airport pick-up answer, after 'pickup <ref>'), booking_status (a guest "
                             "asking whether HAYA has their booking, when it is on the sheet), thanks (a plain "
-                            "one-line thank-you to an email that needs nothing else), invoice (a tour operator asking for our "
+                            "thank-you / receipt / acknowledgement to an email that needs nothing else, auto-sent), invoice (a tour operator asking for our "
                             "proforma: Emi makes it with invoice-make and attaches it, --ref)")
         s.add_argument("--ref", default="")
         s.add_argument("--row", default="")

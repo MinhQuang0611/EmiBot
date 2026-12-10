@@ -60,8 +60,8 @@ class ThanksTextTest(unittest.TestCase):
         self.assertEqual(thanks_refusal("Dear Ms. Lan,\n\nThank you, we appreciate it.\n\nBest,\nReservations Team"), "")
 
     def test_too_long(self):
-        long = "Dear Sir,\n\nThank you for your email. " + "We look forward to welcoming your guests. " * 8 + SIGN
-        self.assertIn("line or two", thanks_refusal(long))
+        long = "Dear Sir,\n\nThank you for your email. " + "We look forward to welcoming your guests. " * 16 + SIGN
+        self.assertIn("at most 600", thanks_refusal(long))
 
 
 if __name__ == "__main__":
