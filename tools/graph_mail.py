@@ -714,6 +714,14 @@ class GraphMail:
                         select="id,subject,from,receivedDateTime", top="50")
         return list(self._pages(f"/messages?{q}"))
 
+    def received_between(self, start_iso, end_iso):
+        """Mail that really arrived (any folder, no drafts) with receivedDateTime in [start, end), UTC ...Z. A sheet
+        row's received_at is checked against it (dev 03/12, Victoria GD0512: CHANGE rows written at 30/11 14:51 and
+        02/12 15:19, minutes when no email came in, from Karen's answer and Emi's own unsent draft)."""
+        q = self._query(filter=f"receivedDateTime ge {start_iso} and receivedDateTime lt {end_iso} and isDraft eq false",
+                        select="id,subject,from,receivedDateTime,isDraft", top="50")
+        return [m for m in self._pages(f"/messages?{q}") if not m.get("isDraft")]
+
     def get_message_html(self, message_id):
         """The body as Outlook holds it (HTML): the links' addresses, which the text body may drop."""
         return (self._call("GET", f"/messages/{message_id}?$select=body").get("body") or {}).get("content", "")

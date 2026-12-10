@@ -1754,7 +1754,76 @@ def ota_whole_cancel(rec, rows):
     return None
 
 
-def sheet_append(sheet, data, out=print, live=None, st=None):
+MOVE_KEYS = ("rooms", "arrival", "departure", "adults")
+
+
+def moves_the_booking(changes, state):
+    """A CHANGE that changes what is booked: a room type in or out, a room count, the dates or the adults. A payment,
+    a cancellation amount, a name or a note doesn't."""
+    old = [s for s in state or [] if s.get("action") != "CANCEL"]
+    if not old:
+        return False
+    if {r.get("room_code") for r in changes if r.get("room_code")} != {s.get("room_code") for s in old}:
+        return True
+    by_code = {s.get("room_code"): s for s in old}
+    return any(not _blank(r.get(k)) and not _same(r.get(k), by_code.get(r.get("room_code"), {}).get(k))
+               for r in changes for k in MOVE_KEYS)
+
+
+def check_change_has_email(records, state, mail, own=None, out=print):
+    """A change of rooms or dates goes on the sheet from the sender's own email, received in the row's received_at
+    minute (dev 03/12, Long on Zalo 02/12: Victoria GD0512 CHANGE rows 2924/2925 at 30/11 14:51 and 3021/3022 at
+    02/12 15:19 were written from Karen's answer and the offer in Emi's own draft, #2228 and #2378, never sent; the
+    agency had agreed to neither, and no email came in at those minutes). What HAYA offers is not booked until the
+    agency writes back accepting it. A payment, a cancellation amount, a name or a note passes."""
+    changes = [r for r in records if r.get("action") == "CHANGE"]
+    if mail is None or not changes or any(r.get(p) for r in changes for p in schema.PAYMENT):
+        return
+    if not moves_the_booking(changes, state):
+        return
+    when = schema._date(changes[0].get("received_at") or "", "%d/%m/%Y %H:%M")
+    ref = changes[0].get("booking_ref")
+    if when is None:
+        raise Refused(f"{ref}: received_at {changes[0].get('received_at')!r} is not DD/MM/YYYY HH:MM — a change of "
+                      f"rooms or dates carries the minute of the email that asked for or accepted it")
+    start = when.replace(tzinfo=VN).astimezone(timezone.utc)
+    end = start + timedelta(minutes=1)
+    try:
+        got = mail.received_between(start.strftime("%Y-%m-%dT%H:%M:%SZ"), end.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except Exception as e:  # network: say so, don't stop the row on it
+        out(f"GAP: mail not readable ({str(e).splitlines()[0][:120]}): the email at {changes[0]['received_at']} "
+            f"was not checked")
+        return
+    own = {a.lower() for a in (own or {config.MAILBOX})}
+    if any(_sender(m) not in own for m in got):
+        return
+    raise Refused(f"NO EMAIL BEHIND THIS CHANGE: {ref}, received_at {changes[0]['received_at']}: no email came in "
+                  f"that minute (drafts and sales@'s own mail don't count). A change of rooms, room types, dates or "
+                  f"adults goes on the sheet only from the agency's or guest's own email: the one asking for it, or "
+                  f"the one accepting what HAYA offered, with that email's minute as received_at (show prints it). "
+                  f"Karen's yes to an offer, or the offer in a draft, is not the agency's yes: the booking stays as it "
+                  f"is until they write back. No row; the email being handled is done when its reply is drafted")
+
+
+def check_cancel_amount(records, booking_rows):
+    """No deposit received → no cancellation charge (Karen, 02/12, Prestige DMC PRT-10068803 / 02, CANCEL rows
+    3017/3018 written with 5,950,000 each, nothing paid). Travel companies and direct guests: an OTA's charge comes
+    from the OTA's own terms and money (VCC), a tour operator's from its contract."""
+    cancels = [r for r in records if r.get("action") == "CANCEL"]
+    if not cancels:
+        return
+    channels = {str(r.get("channel_type") or "").strip() for r in cancels}
+    if not channels <= {"TA", "Direct"} or any(payments.ota_company(r.get("company")) for r in cancels):
+        return
+    paid = cancelling.payments(list(booking_rows) + cancels)
+    charged = [r for r in cancels if cancelling._num(r.get("Cancellation Amount"))]
+    if charged and not paid:
+        raise Refused(f"{cancels[0].get('booking_ref')}: no deposit received (no Payment 1 / Payment 2 on its rows), "
+                      f"so the cancellation charge is 0 (Karen 02/12). Write Cancellation Amount 0 on every CANCEL "
+                      f"row and say it in Cancellation Reason; nothing to ask Karen")
+
+
+def sheet_append(sheet, data, out=print, live=None, st=None, mail=None):
     data = split_payments(data, out)
     records = expand_booking(data)
     if not records:
@@ -1852,6 +1921,8 @@ def sheet_append(sheet, data, out=print, live=None, st=None):
         records = payments_of_booking(records, current, out=out)
         check_not_a_repeat(records, current)
         keep_room_types(records, current)
+        check_change_has_email(records, current, mail, out=out)
+        check_cancel_amount(records, [r for r in rows + elsewhere if _parts(r.get("booking_ref")) & _parts(ref0)])
         records = fill_group_code(records, rows + elsewhere, sheet.group_code_columns(), out=out)
         keep_known_rate(records, rows + elsewhere, sheet.group_code_columns())
     for rec in records:  # dev 26/11: no rounding line; a CHANGE copies one from an older row, or it is written in
@@ -5194,7 +5265,7 @@ def main(argv=None):
         elif c == "change-replay":
             change_replay((config.live_sheet() or config.sheet()).rows())
         elif c == "sheet-append":
-            sheet_append(config.sheet(), read_json(args.file), live=config.live_sheet(), st=st)
+            sheet_append(config.sheet(), read_json(args.file), live=config.live_sheet(), st=st, mail=config.mail())
         elif c == "sheet-update":
             sheet_update(config.sheet(), args.row, read_json(args.file), work_dir=WORK_DIR, ref=args.ref)
         elif c == "draft-reply":

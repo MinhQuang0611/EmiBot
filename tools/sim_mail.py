@@ -102,6 +102,9 @@ class SimMail:
     def get_message_html(self, message_id):
         return self._load()[message_id]["body"]["content"]
 
+    def received_between(self, start_iso, end_iso):
+        return [self._public(m) for m in self._load().values() if start_iso <= m["receivedDateTime"] < end_iso]
+
     def search(self, text, top=10):
         t = text.lower()
         hits = [self._public(m) for m in self._load().values()

@@ -11,8 +11,11 @@ def row(**kw):
     return {**base, **kw}
 
 
-ROWS = [row(_row=50, room_code="DLX-SV", rooms="1", **{"Average rate per night after discount": "2000000"}),
-        row(_row=51, room_code="SUP-DBL", rooms="2", **{"Average rate per night after discount": "1900000"})]
+# A deposit is on the sheet: with none, nothing is charged (Karen 02/12, test_no_deposit_no_charge)
+DEPOSIT = {"Payment 1": "1000000", "Payment 1 date + time": "16/10/2026 10:00"}
+UNPAID = [row(_row=50, room_code="DLX-SV", rooms="1", **{"Average rate per night after discount": "2000000"}),
+          row(_row=51, room_code="SUP-DBL", rooms="2", **{"Average rate per night after discount": "1900000"})]
+ROWS = [dict(UNPAID[0], **DEPOSIT), UNPAID[1]]
 
 
 def at(s):
@@ -37,7 +40,7 @@ class CancelFeeTest(unittest.TestCase):
 
     def test_holiday_stay_uses_holiday_column(self):
         rows = [row(arrival="23/12/2026", departure="26/12/2026", room_code="STD", rooms="1",
-                    **{"Average rate per night after discount": "2000000"})]
+                    **{"Average rate per night after discount": "2000000"}, **DEPOSIT)]
         c = cf.cancel_fee(rows, at("01/12/2026 09:00"))   # 22 days out, holiday column: 50%
         self.assertEqual(c["fee"], 2000000 * 3 // 2)
         self.assertTrue(c["holiday"])
@@ -54,10 +57,20 @@ class CancelFeeTest(unittest.TestCase):
 
     def test_payments_counted_once_and_compared(self):
         paid = {"Payment 1": "8700000", "Payment 1 date + time": "16/10/2026 10:00"}
-        rows = [dict(ROWS[0], **paid), dict(ROWS[1], **paid)]
+        rows = [dict(UNPAID[0], **paid), dict(UNPAID[1], **paid)]
         c = cf.cancel_fee(rows, at("01/12/2026 09:00"))
         self.assertEqual(c["paid_total"], 8700000)
         self.assertIn("paid − charge = 2.900.000", cf.render(c))
+
+    def test_no_deposit_no_charge(self):
+        # Karen 02/12: Prestige DMC PRT-10068803 / 02 cancelled the day before arrival, nothing paid; CANCEL rows
+        # 3017/3018 carried 5,950,000 each
+        c = cf.cancel_fee(UNPAID, at("05/12/2026 08:00"))
+        self.assertEqual(c["fee"], 0)
+        self.assertEqual([fee for _, _, fee in c["per_row"]], [0, 0])
+        text = cf.render(c)
+        self.assertIn("no deposit received", text)
+        self.assertIn("8.700.000", text)  # what the table would have given, for the record
 
     def test_refusals(self):
         with self.assertRaises(cf.CancelFeeError):

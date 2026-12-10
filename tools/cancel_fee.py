@@ -44,7 +44,7 @@ def payments(rows):
 def cancel_fee(rows, cancelled_at, data=None, no_show=False):
     data = data or quoting.load()
     policy = data["cancellation"]
-    rows = current_rows(rows)
+    all_rows, rows = rows, current_rows(rows)
     gaps, notes = [], []
     channel = {r.get("channel_type", "") for r in rows}
     company = " ".join(r.get("company", "") for r in rows).lower()
@@ -105,8 +105,15 @@ def cancel_fee(rows, cancelled_at, data=None, no_show=False):
     per_row = [(r.get("_row"), r.get("room_code"), charge(rule, night, total)[0]) for r, night, total in priced
                ] if rule is not None and fee is not None else []
 
-    paid = payments(rows)
+    paid = payments(all_rows)  # a slip is on the first room row of its own CHANGE, maybe not the latest one
     paid_total = sum(a for a, _ in paid)
+    if not paid_total and fee:
+        # Karen, 02/12 (Prestige DMC PRT-10068803 / 02, 5,950,000 each on CANCEL rows 3017/3018, nothing paid):
+        # no deposit received, no cancellation charge
+        notes.append(f"the table gives {quoting.money(fee)} VND ({how}); no deposit received, so the charge is 0 "
+                     f"(Karen 02/12). Nothing to ask Karen")
+        fee, how = 0, "no deposit received: no charge (Karen 02/12)"
+        per_row = [(row, code, 0) for row, code, _ in per_row]
     notes.append(policy["deposit_note"])
     return {"booking_ref": rows[0].get("booking_ref"), "rows": [r.get("_row") for r in rows],
             "arrival": arrival, "departure": departure, "cancelled_at": cancelled_at, "days": days,

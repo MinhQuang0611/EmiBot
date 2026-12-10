@@ -132,7 +132,7 @@ class CancellationColumnsTest(unittest.TestCase):
         self.assertFalse(any(e.startswith("Cancellation") for e in self.errors()))
 
     def test_cancel_fee_per_row(self):
-        rows = [dict(TIQI, _row=3), dict(TIQI, _row=4, room_code="DLX-SV", rooms="1", rate_per_night_vnd="2000000",
+        rows = [dict(TIQI, _row=3, **{"Payment 1": "5000000"}), dict(TIQI, _row=4, room_code="DLX-SV", rooms="1", rate_per_night_vnd="2000000",
                                          **{"Average rate per night after discount": "2000000"})]
         c = cancelling.cancel_fee(rows, datetime(2026, 11, 19, 9, 0))  # 4 days before: one night of every room
         self.assertEqual(c["fee"], 2 * 1700000 + 2000000)
