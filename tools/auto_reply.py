@@ -25,9 +25,28 @@ SUBJECT = re.compile(
 
 KEEP = 3 * 24 * 3600  # how long a "not an auto-reply" answer is remembered (the watcher asks every minute)
 
+# SharePoint's own notice that a sharing link changed (dev, 2026-12-10). On 09/12 19:04 sales@ forwarded haya@'s
+# 16:44 email with five Odeon voucher links to Palma; SharePoint mailed "HAYA Hotels Sales has changed an anonymous
+# access link to …8739853.pdf" for each, haya@ forwarded them to sales@. The vouchers had already been read at 16:55
+# (row 3336, #2850, #2851), but the notice's own links (`:b:/r/` path link, RevokeInvite) need a sign-in and gave
+# 403, and Emi told Telegram at 20:25 that the vouchers couldn't be opened. A notice is never a voucher: closed by
+# code like an auto-reply, the file itself is in the email that shared it.
+SHAREPOINT_ALERT = re.compile(
+    r"\b(?:changed|created|removed|deleted|updated)\s+an?\s+anonymous\s+access\s+link\s+to\b", re.I)
+ALERT_OUTCOME = ("NO REPLY: alert — SharePoint sharing-link notice, closed by code (no model); not a voucher, the "
+                 "file is in the email that shared it")
+
 
 def by_subject(subject):
-    return bool(SUBJECT.search(subject or ""))
+    return bool(SUBJECT.search(subject or "")) or sharepoint_alert(subject)
+
+
+def sharepoint_alert(subject):
+    return bool(SHAREPOINT_ALERT.search(subject or ""))
+
+
+def outcome(m):
+    return ALERT_OUTCOME if sharepoint_alert(m.get("subject")) else OUTCOME
 
 
 def by_headers(headers):
@@ -74,13 +93,13 @@ def close(st, msgs, tg=None, work_dir="emi-work", vn=lambda s: s, out=print):
     """Mark each one done (the caller holds the state lock and saves) and give it its ✅ line in the 📥 tab."""
     from . import inbox_notices
     for m in msgs:
-        st.mark_processed(m["id"], OUTCOME)
+        st.mark_processed(m["id"], outcome(m))
         out(f"closed by code: {m.get('subject', '')!r} from "
-            f"{((m.get('from') or {}).get('emailAddress') or {}).get('address', '?')} ({OUTCOME})")
+            f"{((m.get('from') or {}).get('emailAddress') or {}).get('address', '?')} ({outcome(m)})")
     if msgs and tg is not None:
         inbox_notices.announce(tg, msgs, work_dir, vn, out=out)
         for m in msgs:
-            inbox_notices.settle(tg, m["id"], OUTCOME, work_dir, out=out)
+            inbox_notices.settle(tg, m["id"], outcome(m), work_dir, out=out)
 
 
 def received_epoch(m):

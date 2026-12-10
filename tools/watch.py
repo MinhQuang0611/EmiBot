@@ -119,7 +119,7 @@ def check(mail, st, job_id, run=subprocess.run, now=time.time, lock_path=None, o
                 out("NO_REPLY")  # state busy: they are closed next minute, before any run is started for them
                 return "busy"
             for m in autos:  # the count below sees them as handled, so they aren't taken for a run's progress
-                st.data.setdefault("processed", {})[m["id"]] = {"outcome": auto_reply.OUTCOME}
+                st.data.setdefault("processed", {})[m["id"]] = {"outcome": auto_reply.outcome(m)}
             msgs = [m for m in msgs if m not in autos]
         if not msgs:
             out("NO_REPLY")

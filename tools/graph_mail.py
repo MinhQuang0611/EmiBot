@@ -197,6 +197,15 @@ def fetch_public_link(url, timeout=30):
     return {"name": name, "data": data}
 
 
+def _not_a_file(path):
+    """SharePoint's own page furniture in a notice email (dev, 2026-12-10): the file-type icon
+    (/_layouts/15/images/pdf.png, saved as "linked-file" on 09/12) and the Remove Access page (RevokeInvite.aspx,
+    403). Never a voucher."""
+    p = urllib.parse.unquote(path or "").lower()
+    return ("/_layouts/15/images/" in p or p.endswith("/revokeinvite.aspx")
+            or p.endswith((".png", ".gif", ".jpg", ".jpeg", ".svg")))
+
+
 def share_links(text):
     """OneDrive / SharePoint links in an email body, each once, in order. Outlook's SafeLinks wrapper
     (…safelinks.protection.outlook.com/?url=…) is taken off first."""
@@ -211,6 +220,8 @@ def share_links(text):
             url = inner[0]
             parts = urllib.parse.urlsplit(url)
         host = parts.netloc.lower()
+        if _not_a_file(parts.path):
+            continue
         if any(host == h or host.endswith("." + h) for h in SHARE_HOSTS) and url not in found:
             found.append(url)
     return found

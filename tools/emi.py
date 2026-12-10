@@ -99,7 +99,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from . import anex_recon, attachments, config, drive, stop_sales, telegram
+from . import anex_recon, attachments, auto_reply, config, drive, stop_sales, telegram
 from .graph_mail import (ACCOUNTING, AUTO_KINDS, CHECK_LINE as CHECK_MARK, DO_NOT_SEND, NO_INVOICE, STOP_LINES,
                          SendBlocked, clean_subject, inbound_thanks_refusal, is_internal, share_links,
                          thanks_refusal)
@@ -975,7 +975,13 @@ def show(mail, message_id, work_dir=None, out=print):
         # Not gated on hasAttachments: Graph leaves inline images out of it, and a UNC pasted into the
         # body is an inline image (UMA AVD-4246445, 05/11: slip never read, payment not recorded).
         _show_attachments(mail, m, work_dir, out)
-        _show_links(mail, m["id"], body.get("content", ""), work_dir, out, opened)
+        if auto_reply.sharepoint_alert(m.get("subject")):
+            # dev 10/12: the notice's links need a sign-in (403) and are never the voucher; 20:25 09/12 Emi read
+            # that 403 as "the vouchers can't be opened" though it had read them from the sharing email at 16:55.
+            out("\n[SharePoint sharing-link notice: not a voucher, its links are not opened. The file was shared "
+                "in an earlier email: mail-find <the number in the file name> finds it and what was done with it]")
+        else:
+            _show_links(mail, m["id"], body.get("content", ""), work_dir, out, opened)
         _show_pegasys(body.get("content", ""), out, opened)
 
 
