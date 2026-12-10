@@ -196,6 +196,18 @@ A follow-up on a booking that isn't on the sheet yet (audit 30/10, rows 67, 74, 
 
 `received_at` is always the time `show` prints for that email (Vietnam time), never a time written inside a quoted or forwarded header or a PDF's "Reservation date" (2789404: received 15:39, PDF 13:06).
 
+**A change is booked when the agency or guest writes it, never when HAYA offers it** (Long, 02/12; dev, 03/12). Victoria GD0512: CHANGE rows 2924/2925 (30/11 14:51) and 3021/3022 (02/12 15:19) put on the sheet the room mix and the Deluxe Seaview upgrade that Emi's own drafts #2228 and #2378 offered, on Karen's yes, before anyone had sent them and before the agency agreed; no email came in at those minutes. So:
+- Karen approving an offer, or the offer sitting in a draft, changes nothing on the sheet. The draft goes out (a person sends it); the booking stays as it is.
+- The agency's email accepting it (or asking for exactly that) is the CHANGE, with that email's minute as `received_at`.
+- `sheet-append` refuses a CHANGE that moves room types, room counts, dates or adults when no email from outside sales@ came in at its `received_at` minute (`NO EMAIL BEHIND THIS CHANGE`; drafts don't count). No row then; the email being handled is done once its reply is drafted. A payment, a cancellation amount, a name or a note isn't checked.
+
+## Small slips in the email: go on, note it to the sender (dev, 2026-12-10)
+Trip.com name change 09/12 (row 3337): the email said check-in 22/12, the booking is 23/12, and the change sat "pending" instead of being entered and answered. An email about a booking HAYA already has, which restates a detail slightly wrong **without asking to change it**, is not a stop and not a question for Karen:
+- **What counts:** any detail of the booking the email restates differently **without asking to change it**: dates (one day or more, another number of nights), room type or code, number of rooms, adults, a guest name misspelt, without accents or in another order, a room name written another way, a total off by rounding (`PDF TOTAL = SHEET TOTAL (ROUNDING)`). Widened the same day (dev: "nếu mà kiểu nhầm số thì thôi cứ kệ đi, cứ note lại cho họ trừ khi họ ghi rõ muốn change"): a wrong figure is taken as their typo, not as a change.
+- **The row follows the booking, never the slip:** the CHANGE (or the `sheet-update` before the build) carries what the email really asks for (the new names, the request…) and keeps the booking's own dates, room code and price. `internal_notes` gets one line: `Email says check-in 22/12; booking is 23/12, kept 23/12, noted to sender`.
+- **The reply names it in one line**, after the booking lines (`email-templates.md`, "A slip in their email"); an OTA notice's `ota-note` carries the same line for front office.
+- **Not this:** an email that asks for the new value in words ("please change check-in to 22/12", "đổi sang 2 phòng", "add 1 adult", an OTA modification notice) — that is a real change (CHANGE rows). A price beyond rounding keeps AGENTS rule 4 (flag, never correct). A conflict between two sources of the booking itself (voucher vs OTA notice for a NEW) still goes to `missing_info` / Karen as before.
+
 ## Quote accepted (dev, 2026-11-21)
 A travel agency or guest answering HAYA's quote so that it goes ahead has booked: "ok book", "confirm giúp em", "đặt giúp", the guest names for the quoted stay, **"cho em số tài khoản để cọc"**, a deposit slip. That email gets the **NEW** rows at once, from the quote it accepts (room, dates, pax, the rate HAYA quoted).
 - Nothing waits for the guest's full name, nationality or flight: they go in `transfer` as `THIẾU: Name; …` (dev 13/11). Only a rate problem goes in `missing_info`, e.g. Indian guests quoted without the +20%: `rate: Indian +20% not in the quoted rate` for Karen (AGENTS rule 4).
@@ -236,6 +248,7 @@ Every CANCEL row carries (dev, 2026-10-30, live sheet columns):
 - `Remaining amount` `0`.
 
 Where the amount comes from:
+- **No deposit received → 0, travel company or direct guest** (Karen, 02/12: Prestige DMC PRT-10068803 / 02 cancelled the day before arrival with nothing paid; CANCEL rows 3017/3018 carried 5,950,000 each). No Payment 1 / Payment 2 on the booking's rows = `Cancellation Amount` 0 on every CANCEL row, the reason saying "no deposit received", no question to Karen. `cancel-fee` prints 0 and the table's figure beside it; `sheet-append` refuses a TA/Direct CANCEL with a charge and nothing paid. OTA and tour operator charges keep their own terms (below).
 - **TA:** `cancel-fee` (below).
 - **OTA:** the OTA's own terms in the booking or cancellation email: `Non-refundable` → the row's total; free cancellation and cancelled before the deadline → 0; the OTA's cancellation notice states a charge or a payout → that figure. Booking.com: the guest total basis; other OTAs: net. The notice says nothing → 0 if the booking's terms were free cancellation, else `missing_info` "cancellation amount: OTA terms not in the emails" and Karen.
 - **Tour operator:** its contract's cancellation table in `docs/rate-knowledge/<operator>.md`, worked out per row the same way; mark it "to check" in item 6.

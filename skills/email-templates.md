@@ -64,6 +64,7 @@ Internal forward: `Trân trọng,` / `Reservations team / HAYA Hotel Phu Quoc` /
   ```
   and `Nội dung chuyển khoản: Tên Công ty + Mã đoàn #[mã]` / `Transfer reference: company name + group code #[code]`.
 - **A slip is not money received.** "Đã chuyển cho bộ phận Kế toán đối chiếu" until accounting confirms; "đã nhận được tiền cọc (tiền về tài khoản ngày …)" only after.
+- **A slip in their email (dev, 2026-12-10):** when the sender restated a detail slightly wrong without asking to change it (`booking-intake.md`, "Small slips"), the booking lines give the booking's value and one line after them says so, warmly, no CHECK line, no hold: `Lưu ý: ngày nhận phòng của booking là 23/12/2026 (email của chị ghi 22/12/2026). Nếu chị muốn đổi ngày, chị vui lòng báo lại để khách sạn cập nhật.` / `Please note: the check-in date on the booking is 23/12/2026 (your email mentions 22/12/2026). If you would like to change the date, please let us know and we will update the booking.` Same form for a name, room type, number of rooms or adults (`Lưu ý: booking gồm 02 phòng Deluxe Seaview cho 04 người lớn (email của chị ghi 03 phòng).`), one line per detail.
 - **Attach the confirmation PDF** on new and changed bookings (`draft-confirmation`).
 - **No arrival-time or flight questions** unless the sender asked for a transfer (dev, 2026-10-22, `docs/archive/arrival-and-transfer-asks.md`). What they volunteer goes to the row and the front-office forward.
 
