@@ -333,6 +333,7 @@ HAYA Hotel Phu Quoc, Trademark Collection by Wyndham
 sales@haya-hotels.com
 ```
 - "without charge" / the charge comes from Karen's decision and the `cancel-fee` output, never assumed.
+- **A deposit was paid** (travel company or direct guest): accounting's note 4f first (`--kind cancel_notice`), then this reply; `draft-reply --kind cancellation` refuses before it (dev, 2026-12-12).
 - **Cancel notice for an on-request booking HAYA had already declined** (Anex 112948898, 25/10): `We acknowledge the cancellation of reservation No. [ref] ([operator office]): [room, stay, guests]. This on-request booking had already been declined by the hotel and was never confirmed, so there is no hotel group code and no cancellation charge. Reservation No. [ref] is closed on our side.` — no intake row (`booking-intake.md`).
 
 ## 4. Payment emails
@@ -488,6 +489,29 @@ Please send us the payment slip once the transfer is made so that our accounting
 Best regards,
 ```
 They asked for less time than 2 days → "đến trước [their time]" as they asked. Their current deadline is already later (`nothing to move`) → the same text with that deadline, no "gia hạn": `Hạn đặt cọc của đặt phòng [ref] là trước …`.
+
+### 4f. Cancelled after a deposit — note to accounting (`draft-forward <id> <note> --to accountant@palmahotel.vn --kind cancel_notice --ref <ref>`, dev 2026-12-12)
+A travel company or direct guest cancels a booking they have already paid part of. Order, same run: (1) `cancel-fee <ref> --at "<when the cancellation email came>"` (TA table, `docs/rate-knowledge/ta-rates.json`); (2) the CANCEL rows with its Cancellation Amount; (3) this note, the cancellation email forwarded to chị Hải; (4) the agency's reply, section 3, with the charge. `draft-reply --kind cancellation` refuses until (3) is drafted (`CANCEL NOTICE TO ACCOUNTING FIRST`); `cancel_notice` refuses a text without the sheet's paid total, charge and difference. A draft: a person sends it (not a slip, not on the auto-send list). OTA and tour operator cancellations: not this note (their own terms and money); nothing paid: no note, charge 0 (Karen 02/12).
+Subject: `Fw: [original subject] – Huỷ booking #[mã đoàn]`.
+```
+Mã đoàn: #[mã đoàn]
+
+Dear chị, [Đại lý] đã huỷ booking [mã] ([khách chính], [DD/MM/YYYY] – [DD/MM/YYYY]) lúc [HH:MM DD/MM/YYYY], [n] ngày trước ngày nhận phòng.
+
+Tổng đoàn: [tổng] VNĐ
+Đã thanh toán: [số tiền] VNĐ ([DD/MM/YYYY][; [số tiền] VNĐ ([DD/MM/YYYY])])
+Phí huỷ theo bảng giá TA: [số tiền] VNĐ ([cancel-fee's "how": 1 đêm mỗi phòng / 50% tiền phòng / miễn phí])
+Chênh lệch (đã thu dư so với phí huỷ): [số tiền] VNĐ
+[or: Còn thiếu so với phí huỷ: [số tiền] VNĐ]
+
+Nhờ chị ghi nhận khoản huỷ này.
+
+Trân trọng,
+Reservations team / HAYA Hotel Phu Quoc
+sales@haya-hotels.com
+```
+- Figures from `cancel-fee` and the sheet, never typed by hand: `PAID (sheet)`, `CHARGE`, `paid − charge`.
+- No refund promise and no "chờ duyệt" / approval words (`INTERNAL STEP`): whether the difference is refunded is Karen's decision (`ta-rates.json` deposit_note), told to her on Telegram, not to accounting or the agency.
 
 ## 5. Request or update on an existing booking (`--kind request`)
 Sources: Booking.com Loo / Voong / Bettiol, Expedia Ho, Agoda 2056156621, Ohmyhotel 28374, RezLive REZ6AD9A3A2, Jain meal 211Q1126Y (13–25/10).

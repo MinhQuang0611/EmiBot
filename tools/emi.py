@@ -1823,6 +1823,70 @@ def check_cancel_amount(records, booking_rows):
                       f"row and say it in Cancellation Reason; nothing to ask Karen")
 
 
+CANCEL_NOTICE = "cancel_notice"
+
+
+def deposit_on_cancel(rows, ref):
+    """dev, 2026-12-12: a travel company's or direct guest's booking cancelled after money came in. The charge is
+    the TA table's (cancel-fee, on the CANCEL rows' Cancellation Amount) and accounting (chị Hải) must hear of it.
+    (CANCEL rows, payments, charge), or None: not cancelled, an OTA / tour operator, or nothing paid."""
+    now = booking_state(rows, ref) if ref else []
+    if not now or any(r.get("action") != "CANCEL" for r in now):
+        return None
+    channels = {str(r.get("channel_type") or "").strip() for r in now}
+    if not channels <= {"TA", "Direct"} or any(payments.ota_company(r.get("company")) for r in now):
+        return None
+    mine = _parts(ref)
+    paid = cancelling.payments([r for r in rows if _parts(r.get("booking_ref")) & mine])
+    if not paid:
+        return None
+    return now, paid, sum(cancelling._num(r.get("Cancellation Amount")) for r in now)
+
+
+def _amounts(text):
+    return {re.sub(r"\D", "", m) for m in re.findall(r"\d[\d.,\s]*\d|\d", text)}
+
+
+def check_cancel_notice(rows, ref, to, text):
+    """draft-forward --kind cancel_notice: the cancellation with its deposit, told to accounting with the figures the
+    sheet holds (email-templates.md 4f)."""
+    if {a.lower() for a in to} != {ACCOUNTING}:
+        raise Refused(f"a cancel_notice goes to {ACCOUNTING} alone (--to {ACCOUNTING})")
+    if not ref:
+        raise Refused("a cancel_notice needs --ref: the cancelled booking's booking_ref")
+    got = deposit_on_cancel(rows, ref)
+    if got is None:
+        raise Refused(f"{ref}: no cancel_notice needed — its current rows are not CANCEL rows of a travel company or "
+                      f"direct guest, or nothing was paid (Payment 1 / Payment 2). Write the CANCEL rows first "
+                      f"(cancel-fee gives Cancellation Amount); an OTA or tour operator follows its own terms")
+    _, paid, fee = got
+    paid_total = sum(a for a, _ in paid)
+    need = {"phí huỷ (Cancellation Amount)": fee, "đã thanh toán": paid_total, "chênh lệch": abs(paid_total - fee)}
+    have = _amounts(text)
+    missing = [f"{k} {quoting.money(v)}" for k, v in need.items() if v and str(v) not in have]
+    if missing:
+        raise Refused(f"the cancel_notice must carry the sheet's figures: {'; '.join(missing)} VND not in the text "
+                      f"(email-templates.md 4f). No draft made.")
+
+
+def cancel_notice_drafted(st, ref):
+    mine = _parts(ref)
+    return any(r.get("kind") == CANCEL_NOTICE and r.get("status") != "denied" and _parts(r.get("ref")) & mine
+               for r in st.data["reviews"].values())
+
+
+def check_cancel_notice_first(st, rows, ref):
+    """The agency's cancellation reply waits until accounting has its notice (dev, 12/12)."""
+    got = deposit_on_cancel(rows, ref)
+    if got is None or cancel_notice_drafted(st, ref):
+        return
+    _, paid, fee = got
+    raise Refused(f"CANCEL NOTICE TO ACCOUNTING FIRST: {ref} was cancelled after {quoting.money(sum(a for a, _ in paid))} "
+                  f"VND was paid; the charge on its CANCEL rows is {quoting.money(fee)} VND. Tell accounting first: "
+                  f"draft-forward <id> <note> --to {ACCOUNTING} --kind {CANCEL_NOTICE} --ref {ref} "
+                  f"(email-templates.md 4f), then this reply. No draft made.")
+
+
 def sheet_append(sheet, data, out=print, live=None, st=None, mail=None):
     data = split_payments(data, out)
     records = expand_booking(data)
@@ -2382,6 +2446,8 @@ def draft_reply(mail, st, args, tg=None, out=print, text=None, rows=None, make_i
         check_bank_details_booked(text, args.kind, args.ref, rows)
     if args.kind == "booking_status":
         check_booking_status(rows, args.ref)
+    if args.kind == "cancellation" and rows is not None and args.ref:
+        check_cancel_notice_first(st, rows(), args.ref)
     if args.kind == "thanks":
         check_thanks(text, getattr(args, "attach", None))
     if args.kind == "stop_sale_decline":
@@ -2659,11 +2725,16 @@ def check_forward(mail, st, args, to, text, out=print):
                           f" (draft #{n}, {r.get('status')}): never forward twice")
 
 
-def draft_forward(mail, st, args, tg=None, out=print):
+def draft_forward(mail, st, args, tg=None, out=print, rows=None):
+    """rows: callable giving the intake rows, for --kind cancel_notice (dev 12/12)."""
     to = _addresses(args.to)
     text = read_text(args.body)
     check_forward(mail, st, args, to, text, out=out)
-    if ACCOUNTING in {a.lower() for a in to}:
+    if args.kind == CANCEL_NOTICE:
+        if rows is None:
+            raise Refused("a cancel_notice needs the intake sheet, which couldn't be read")
+        check_cancel_notice(rows(), args.ref, to, text)
+    elif ACCOUNTING in {a.lower() for a in to}:
         out("NOTE: a payment slip goes with forward-slip, not draft-forward (department-forwards.md)")
     if telegram_first(tg):
         n = review.propose(mail, st, tg, pending_store(), how="forward", source=args.message_id, kind=args.kind,
@@ -5038,7 +5109,9 @@ def parser():
                             "inquiry, request, pickup (airport pick-up answer, after 'pickup <ref>'), booking_status (a guest "
                             "asking whether HAYA has their booking, when it is on the sheet), thanks (a plain "
                             "thank-you / receipt / acknowledgement to an email that needs nothing else, auto-sent), invoice (a tour operator asking for our "
-                            "proforma: Emi makes it with invoice-make and attaches it, --ref)")
+                            "proforma: Emi makes it with invoice-make and attaches it, --ref); draft-forward: cancel_notice (a "
+                            "travel company's or direct guest's cancellation after a deposit, to accounting, --ref, "
+                            "email-templates.md 4f)")
         s.add_argument("--ref", default="")
         s.add_argument("--row", default="")
         s.add_argument("--replaces", default="", help="older open draft(s) this one replaces, e.g. 12 or 12,14: moved to Deleted Items once this one is made")
@@ -5288,7 +5361,8 @@ def main(argv=None):
         elif c == "ota-audit":
             ota_audit(config.mail(), st, config.sheet().rows() + live_rows(config.live_sheet()), days=args.days)
         elif c == "draft-forward":
-            draft_forward(config.mail(), st, args, tg=config.telegram())
+            draft_forward(config.mail(), st, args, tg=config.telegram(),
+                          rows=lambda: config.sheet().rows() + live_rows(config.live_sheet()))
             st.save()
         elif c == "forward-slip":
             forward_slip(config.mail(), st, args, tg=config.telegram())

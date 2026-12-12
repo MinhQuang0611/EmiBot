@@ -17,6 +17,7 @@ Forwards go to accounting (non-VCC payment slips, invoices, refunds), the compan
 | Every non-VCC HAYA payment slip, UNC, remittance, and OTA payout advice (e.g. Citi Paylink for Traveloka) | EZFOLIO **group code** (or "chưa có mã đoàn"), agency/guest, amount on the slip, which payment it is (deposit / balance) |
 | Red invoice (VAT) requests and company invoice details | Group code, company name, tax code, address as given |
 | Refund requests after a cancellation | Group code, amount requested, what the booking's cancellation terms say |
+| A travel company's or direct guest's cancellation after a deposit (dev, 2026-12-12): `draft-forward … --kind cancel_notice --ref R`, a draft, before the agency's cancellation reply | Group code, paid total, the TA-table charge from `cancel-fee`, the difference (`email-templates.md` 4f) |
 
 - **Odeon asking for our proforma invoice is not forwarded (dev, 2026-11-26, Odeon 1462822 / #31528).** I make Odeon's proforma myself (`invoice-make`), so it goes straight back to Odeon on its own email: `draft-reply <id> <body> --kind invoice --ref <ref>` (`email-templates.md` 6d). No forward to accounting, no "will follow" note.
 
