@@ -2322,6 +2322,39 @@ def check_no_holding(body):
                       f"and ask-karen. No draft made.")
 
 
+ODEON_COMPANY = re.compile(r"odeon|coral|sunmar", re.I)
+
+
+def check_received_note_fits(text, ref, rows):
+    """6c's "received, our reservations team will get back to you" is for an on-request booking Karen hasn't
+    answered yet, and 6b's for an Odeon notice. Never for a booking the operator gave us inside its allotment or one
+    already built: its answer is the confirmation (dev 12/12, Anex 112997973 CHANGED RESERVATION, Allotment, row
+    3484 built 14:27 with the revised PDF and confirmation #3088 drafted; Emi still wrote #3093 "we are reviewing
+    it"; Karen 04/11, Anex 112970549: "ghi allotment mà sao Emi báo là chúng tôi tiếp nhận thông tin")."""
+    if not RECEIVED_NOTE.search(text):
+        return
+    if not ref:
+        raise Refused("RECEIVED NOTE WITHOUT --ref: 6b / 6c is only for an Odeon notice or an on-request booking "
+                      "waiting on Karen; give --ref so the booking can be checked. No draft made.")
+    state = booking_state(rows(), ref)
+    if not state or any(ODEON_COMPANY.search(str(r.get("company") or "")) for r in state):
+        return  # on request: no row until Karen answers; Odeon: 6b on every notice
+    built = [r for r in state if str(r.get("pdf_link") or "").strip()
+             or str(r.get("ez_status") or "").strip().lower() in ("done", "existing")]
+    if built and state[0].get("action") != "CANCEL":
+        raise Refused(f"RECEIVED NOTE ON A BUILT BOOKING: {ref} is built (row {built[0].get('_row', '?')}), so the "
+                      f"reply is the confirmation with its PDF (confirmations-due → draft-confirmation / "
+                      f"confirmation-attach), never 'we are reviewing it'. A confirmation draft already open for it: "
+                      f"done <id> \"answered by #n\". No draft made.")
+    notes = " ".join(str(r.get("internal_notes") or "") for r in state)
+    if operators._ALLOTMENT.search(notes) and not operators._ON_REQUEST.search(notes):
+        raise Refused(f"RECEIVED NOTE ON AN ALLOTMENT BOOKING: {ref} is inside the allotment (internal_notes "
+                      f"'{notes[:80]}'), which HAYA honours: no 'received' note (Karen 04/11, Anex 112970549). The "
+                      f"reply is the confirmation (draft-confirmation --before-pdf until the PDF lands). A NEW / "
+                      f"CHANGED notice on it is not on request because the robot's status says 'No answer'. "
+                      f"No draft made.")
+
+
 def invoice_files(args, make_invoice, out=print):
     """--kind invoice (dev 26/11, Odeon 1462822): the operator asked for our proforma, so it is made now and goes on
     this reply. Not made → no draft: a 'will follow' note is exactly what this replaces."""
@@ -2444,6 +2477,7 @@ def draft_reply(mail, st, args, tg=None, out=print, text=None, rows=None, make_i
     if rows is not None:
         rows = functools.lru_cache(maxsize=None)(rows)  # read the sheet once
         check_bank_details_booked(text, args.kind, args.ref, rows)
+        check_received_note_fits(text, args.ref, rows)
     if args.kind == "booking_status":
         check_booking_status(rows, args.ref)
     if args.kind == "cancellation" and rows is not None and args.ref:

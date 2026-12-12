@@ -81,3 +81,45 @@ class NoHoldingTest(Base):
     def test_kind_invoice_says_it_is_attached(self):
         with self.assertRaises(emi.Refused):
             self.invoice_reply("Dear Nhu,\n\nHere is the invoice.\n\nBest regards", self.pdf("Invoice_1462822.pdf"))
+
+
+class ReceivedNoteOnlyWhereItFitsTest(Base):
+    """dev 12/12, Anex 112997973 CHANGED RESERVATION (Allotment): row 3484 built 14:27 with the revised PDF,
+    confirmation #3088 drafted, and Emi still wrote #3093 "our reservations team is now reviewing it"."""
+    ANEX = NOTE_6C.replace("113002157", "112997973")
+
+    def reply_rows(self, text, ref, rows):
+        path = os.path.join(self.dir, "body.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        from types import SimpleNamespace
+        args = SimpleNamespace(message_id="sim-01-new-1512", body=path, kind="reply", ref=ref, row="",
+                               replaces="", to="", cc="", internal=False, sender_only=False, subject_suffix="")
+        return emi.draft_reply(self.mail, self.st, args, tg=self.tg, out=self.lines.append, rows=lambda: rows)
+
+    def row(self, **kw):
+        base = dict(_row=3484, action="CHANGE", received_at="12/12/2026 09:23", booking_ref="112997973",
+                    company="Anex", internal_notes="Allotment", pdf_link="", ez_status="")
+        base.update(kw)
+        return base
+
+    def test_built_booking_gets_no_received_note(self):
+        with self.assertRaises(emi.Refused) as e:
+            self.reply_rows(self.ANEX, "112997973", [self.row(pdf_link="https://x/31900.pdf", ez_status="done")])
+        self.assertIn("BUILT BOOKING", str(e.exception))
+
+    def test_allotment_booking_gets_no_received_note(self):
+        with self.assertRaises(emi.Refused) as e:
+            self.reply_rows(self.ANEX, "112997973", [self.row()])
+        self.assertIn("ALLOTMENT", str(e.exception))
+
+    def test_on_request_without_a_row_keeps_6c(self):
+        self.reply_rows(NOTE_6C, "113002157", [])
+
+    def test_odeon_keeps_6b_on_a_built_booking(self):
+        self.reply_rows(NOTE_6B, "4788749", [self.row(booking_ref="4788749", company="Odeon",
+                                                      pdf_link="https://x/1.pdf", ez_status="done")])
+
+    def test_6c_needs_a_ref(self):
+        with self.assertRaises(emi.Refused):
+            self.reply_rows(NOTE_6C, "", [])
