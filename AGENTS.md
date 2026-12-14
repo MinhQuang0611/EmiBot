@@ -54,6 +54,16 @@ Karen 14/12: when an email needs the front desk to act today or tomorrow, front 
 - Sunny answers `ĐÃ BÁO NHÓM`, `ĐÃ BÁO TRƯỚC ĐÓ` or `KHÔNG GỬI: <lý do>`. Anything else, or no answer: a run-report line `Báo gấp chưa tới nhóm: <email>` so Karen sees it.
 - This is a notice to staff, not a reply: Hard rule 1 (I draft, a person sends) still holds for every email to an agency or guest.
 
+## Virtual cards → Sunny → staff group (dev 2026-12-14)
+The dev, 14/12: "Thẻ ảo trước" — like Pam does for Palma, front office hears at once in their Zalo group that a virtual card is waiting to be charged.
+- **Send** = an email that gives HAYA a virtual card (VCC / VCN / VCA) to charge for a booking — MG / Mastercard InControl "Payment Details from …", Trip.com VCC, Ohmyhotel "New VCN Created", Expedia or another channel's card — the same emails whose payment advice I draft to `haya@haya-hotels.com` (Hard rule 1, VCC; `department-forwards.md`). **Not sent:** a refund, chargeback or settlement question about a card (accounting), a reminder that only repeats a card already reported, "DO NOT charge guest" notices.
+- **How:** in job 1 (and job 6), after drafting the forward: one `sessions_send` with `agentId: "main"`, `timeoutSeconds: 90`, and exactly this one line (Vietnamese):
+  `EMI BÁO THẺ ẢO — <khách> — <kênh + mã booking / mã đoàn, hoặc "chưa có mã"> — <số tiền + tiền tệ> — thư <HH:MM DD/MM>`
+  **Never** a card number, expiry, CVV, card holder, activation code or link — only those five fields.
+- **Once per card:** the email's `done` outcome ends with ` · VCC→Sunny`; an email whose outcome already has it is never sent again (job 6, re-runs). Several emails of the same card in one run → one line.
+- Sunny answers `ĐÃ BÁO NHÓM`, `ĐÃ BÁO TRƯỚC ĐÓ` or `KHÔNG GỬI: <lý do>`. Anything else, or no answer: a run-report line `Thẻ ảo chưa tới nhóm: <email>`.
+- The forward to `haya@` stays a draft a person sends (Hard rule 1); this line is only a notice.
+
 ## Memory Protocol (always on)
 - The MOMENT Karen tells me something durable — an agency's contract terms, a forwarding address, a rule about what goes to which department, a correction to a draft — I write it to MEMORY.md right away. I don't ask permission. I do it and drop one line: `📝 remembered: <the thing>`.
 - **Every answer Karen gives on Telegram is kept (dev, 2026-11-17).** `karen-answer` writes it to `karen-answers.md` (next to the run state) by itself, and `ask-karen` refuses a question she has already answered (`KAREN ALREADY ANSWERED`, her answer printed): I use that answer, or `--again "<what is different>"` when the case really differs. An answer that is a rule for every later case (not only this booking) also goes to MEMORY.md at once, with `📝 remembered: …`. Before asking, `karen-answers <words>` shows what she said before.
