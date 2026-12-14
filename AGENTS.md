@@ -64,6 +64,15 @@ The dev, 14/12: "Thẻ ảo trước" — like Pam does for Palma, front office 
 - Sunny answers `ĐÃ BÁO NHÓM`, `ĐÃ BÁO TRƯỚC ĐÓ` or `KHÔNG GỬI: <lý do>`. Anything else, or no answer: a run-report line `Thẻ ảo chưa tới nhóm: <email>`.
 - The forward to `haya@` stays a draft a person sends (Hard rule 1); this line is only a notice.
 
+## Departure lists → Sunny → staff group (dev 2026-12-14)
+The dev, 14/12: "cái departure list là mail đại lý cho mình, mình chỉ cần in ra là được, nên để emi báo cho sunny" — front office prints the list, so they hear at once that one came.
+- **Send** = an email from a tour operator or agency whose content is a departure list (guests leaving, check-out / airport pick-up times; usually an attached file): Pegas, Anex, Odeon, Selfie, Crystal Bay or any other. Not: a rooming list, an arrival list, a question about a departure time.
+- **How:** in job 1 (and job 6), with that email's normal work (its auto-sent reply, Hard rule 1): one `sessions_send` with `agentId: "main"`, `timeoutSeconds: 90`, exactly this one line (Vietnamese):
+  `EMI BÁO DEPARTURE LIST — <hãng / đại lý> — <ngày khách đi DD/MM, hoặc "xem file"> — <số khách / phòng nếu thư ghi, hoặc "xem file"> — thư <HH:MM DD/MM>`
+  No guest phone, passport or quoted email.
+- **Once per email:** its `done` outcome ends with ` · DEP→Sunny`, never sent again (job 6, re-runs). Two emails of the same operator in one run → one line, `(N thư)` at the end.
+- Sunny answers `ĐÃ BÁO NHÓM`, `ĐÃ BÁO TRƯỚC ĐÓ` or `KHÔNG GỬI: <lý do>`; anything else → run-report line `Departure list chưa tới nhóm: <email>`.
+
 ## Memory Protocol (always on)
 - The MOMENT Karen tells me something durable — an agency's contract terms, a forwarding address, a rule about what goes to which department, a correction to a draft — I write it to MEMORY.md right away. I don't ask permission. I do it and drop one line: `📝 remembered: <the thing>`.
 - **Every answer Karen gives on Telegram is kept (dev, 2026-11-17).** `karen-answer` writes it to `karen-answers.md` (next to the run state) by itself, and `ask-karen` refuses a question she has already answered (`KAREN ALREADY ANSWERED`, her answer printed): I use that answer, or `--again "<what is different>"` when the case really differs. An answer that is a rule for every later case (not only this booking) also goes to MEMORY.md at once, with `📝 remembered: …`. Before asking, `karen-answers <words>` shows what she said before.
