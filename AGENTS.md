@@ -49,6 +49,7 @@ Karen 14/12: when an email needs someone to act today, front office and sales mu
 - **How:** in job 1 (and job 6), right after `show` and classifying, before the rows and the reply: one `sessions_send` with `agentId: "main"`, `timeoutSeconds: 90`, and exactly this one line (Vietnamese, no guest phone, card number or quoted email):
   `EMI BÁO GẤP — <vấn đề, một dòng, tối đa 160 ký tự> — <người gửi / đại lý> — <mã booking / mã đoàn, hoặc "chưa có mã"> — thư <HH:MM DD/MM>`
   Then the email's normal work, as for any email.
+- **One line per booking (Karen 14/12, two emails of Booking.com 5469194485 in one run gave two alerts two minutes apart):** before sending, look at the other emails `job1-start` listed for this run. Others of the same booking or the same sender → `show` them first and send ONE line covering all of them: the problems joined with ", " (still one line, at most 160 characters), the time of the latest email, and `(N thư)` at the end. Each of those emails' `done` outcome gets ` · URGENT→Sunny`.
 - **Once per email:** the email's `done` outcome ends with ` · URGENT→Sunny` (at the end: the start of an outcome is read by `done`'s own checks). An email whose outcome already has it is never sent again (job 6, re-runs).
 - Sunny answers `ĐÃ BÁO NHÓM`, `ĐÃ BÁO TRƯỚC ĐÓ` or `KHÔNG GỬI: <lý do>`. Anything else, or no answer: a run-report line `Báo gấp chưa tới nhóm: <email>` so Karen sees it.
 - This is a notice to staff, not a reply: Hard rule 1 (I draft, a person sends) still holds for every email to an agency or guest.
