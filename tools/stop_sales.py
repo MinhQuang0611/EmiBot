@@ -276,11 +276,14 @@ def _when(text):
 
 def leaks(spans, code, arrival, departure, received):
     """[(night, code, since)] of a booking's nights the partners had been told were stopped for at least GRACE when
-    it came in (received: an aware datetime), and still were."""
+    it came in (received: an aware datetime), and still are in the last chart sent.
+    A night a later chart reopened is sellable again, so the booking is taken (dev, 2026-12-15, Trip.com
+    1128152956828985 PENG XIN, SUP-DBL 31/12-03/01: mailed 14/12 08:50, 02/01 stopped since 21/11 and reopened by
+    the 14/12 17:03 chart; Emi declined it at 17:33 on the old stop)."""
     out, night = [], arrival
     while night < departure:
         for since, until in (spans or {}).get(span_key(code, night), []):
-            if _when(since) + GRACE <= received and (until is None or _when(until) > received):
+            if _when(since) + GRACE <= received and until is None:
                 out.append((night, code.upper(), _when(since)))
                 break
         night += timedelta(days=1)

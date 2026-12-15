@@ -99,14 +99,29 @@ class ChartTest(unittest.TestCase):
         self.assertEqual(len(ss.leaks(spans, "QPL", date(2027, 1, 2), date(2027, 1, 4), at(25, 23))), 2)
         self.assertEqual(ss.leaks(spans, "QPL", date(2027, 1, 2), date(2027, 1, 4), at(21, 20)), [])  # inside 24 h
         self.assertEqual(ss.leaks(spans, "TPL", date(2027, 1, 2), date(2027, 1, 4), at(25, 23)), [])
-        # reopened on 24/11: a booking of 25/11 is fine, one of 23/11 was a leak
+        # 03/01 reopened on 24/11: a booking of 25/11 is fine on 03/01, and so is one of 23/11 checked now: the
+        # last chart sells it again (dev 15/12, Trip.com 1128152956828985)
         ss.apply_sent(spans, {("QPL", date(2027, 1, 2))}, "2026-11-24T02:00:00Z")
         self.assertEqual([n for n, _, _ in ss.leaks(spans, "QPL", date(2027, 1, 2), date(2027, 1, 4), at(25, 23))],
                          [date(2027, 1, 2)])
-        self.assertEqual(len(ss.leaks(spans, "QPL", date(2027, 1, 2), date(2027, 1, 4), at(23, 12))), 2)
+        self.assertEqual([n for n, _, _ in ss.leaks(spans, "QPL", date(2027, 1, 2), date(2027, 1, 4), at(23, 12))],
+                         [date(2027, 1, 2)])
         # stopped again: a new span, counted from its own send
         ss.apply_sent(spans, {("QPL", date(2027, 1, 2)), ("QPL", date(2027, 1, 3))}, "2026-11-25T10:00:00Z")
         self.assertEqual(len(spans["QPL|2027-01-03"]), 2)
+
+
+    def test_reopened_after_the_booking_came_is_not_a_leak(self):
+        """Trip.com 1128152956828985 (dev 15/12): SUP-DBL 02/01 stopped 21/11, booking 14/12 08:50, reopened by the
+        chart of 14/12 17:03, declined at 17:33. The last chart sells the night: the booking is taken."""
+        spans = {}
+        nights = {("SUP-DBL", date(2026, 12, 31)), ("SUP-DBL", date(2027, 1, 1)), ("SUP-DBL", date(2027, 1, 2))}
+        ss.apply_sent(spans, nights, "2026-11-21T10:03:39Z")
+        ss.apply_sent(spans, {("SUP-DBL", date(2027, 1, 2))}, "2026-12-12T02:03:36Z")
+        got = datetime(2026, 12, 14, 8, 50, tzinfo=VN)
+        self.assertEqual(len(ss.leaks(spans, "SUP-DBL", date(2026, 12, 31), date(2027, 1, 3), got)), 1)
+        ss.apply_sent(spans, set(), "2026-12-14T10:03:35Z")
+        self.assertEqual(ss.leaks(spans, "SUP-DBL", date(2026, 12, 31), date(2027, 1, 3), got), [])
 
 
 class HistoryTest(unittest.TestCase):
