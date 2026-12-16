@@ -377,6 +377,19 @@ OTA_NOT_A_BOOKING = re.compile(
     r"\breview|rating|performance|\breport|password|verif|passcode|\botp\b|"
     r"thanh toan|hoa don|doi soat|sao ke|chuyen khoan|hoa hong|bao cao|danh gia|mat khau|"
     r"оплат|счет|счёт|отчет|отчёт", re.I)
+# Karen 14/12, again 16/12 (H7477598 row 3644, H7484417 row 3658 written anyway): MyTour's "[MYTOUR PARTNER SOLUTION]
+# Xác nhận phòng trống H…" asks HAYA to accept or decline; it is not a booking. The booking is MyTour's next email,
+# "Đơn phòng … thành công". Matched on the subject without accents, "RE:" or not.
+MYTOUR_AVAILABILITY = re.compile(r"mytour partner solution\W*\s*xac nhan phong trong", re.I)
+MYTOUR_BOOKED = re.compile(r"thanh cong", re.I)
+MYTOUR_OUTCOME = re.compile(_DAY_CHECK + r"MYTOUR AVAILABILITY\b", re.I)
+
+
+def is_mytour_availability(subject):
+    plain = payments._plain(subject or "")
+    return bool(MYTOUR_AVAILABILITY.search(plain)) and not MYTOUR_BOOKED.search(plain)
+
+
 # A robot's own address not named no-reply: auto_reservation@trip.com, notifications@, system@, mailer@.
 OTA_ROBOT_LOCAL = re.compile(r"^(?:auto|notif|system|mailer|robot|alert)", re.I)
 NO_ROW = re.compile(r"\bno rows?\b|không ghi row|chưa ghi row|no row written", re.I)
@@ -412,7 +425,7 @@ def is_ota_robot(sender, headers=None):
 def is_ota_notice(sender, subject, headers=None):
     """An OTA's or the channel manager's own booking notice: booking words in the subject (any of HAYA's languages,
     accents or not), or a robot's mail with a booking number in the subject that is not money or a report."""
-    if not is_ota_sender(sender):
+    if not is_ota_sender(sender) or is_mytour_availability(subject):
         return False
     plain = payments._plain(subject or "")
     if OTA_NOTICE_WORDS.search(plain):
@@ -793,6 +806,16 @@ def check_email_answered(st, message_id, outcome, load_message, out=print, load_
     load_headers() gives its headers (an OTA robot not named as one, dev 27/11); None or an error = by name only."""
     if NO_REPLY_OK.search(outcome) or ANSWERED_BY_STAFF.search(outcome):
         return
+    if MYTOUR_OUTCOME.search(outcome):
+        try:
+            subject = (load_message() or {}).get("subject", "")
+        except Exception as e:
+            raise Refused(f"MYTOUR AVAILABILITY: the email couldn't be read ({str(e).splitlines()[0][:120]}). Not marked.")
+        if not is_mytour_availability(subject):
+            raise Refused(f"NOT A MYTOUR AVAILABILITY REQUEST: {subject[:100]!r} is not '[MYTOUR PARTNER SOLUTION] "
+                          f"Xác nhận phòng trống …'. Not marked.")
+        # Karen 14/12: an accept/decline request, no row, no ota-note; it still gets its accept or decline
+        # (skills/inbox-triage.md), checked below like any email
     if NO_REPLY_THANKS.search(outcome):
         try:
             why = inbound_thanks_refusal((load_bodies or load_message)() or {})
@@ -1805,6 +1828,32 @@ def check_change_has_email(records, state, mail, own=None, out=print):
                   f"is until they write back. No row; the email being handled is done when its reply is drafted")
 
 
+def check_not_mytour_availability(records, mail, out=print):
+    """Karen 14/12, again 16/12: a MyTour '[MYTOUR PARTNER SOLUTION] Xác nhận phòng trống H…' asks HAYA to accept or
+    decline and is no booking. Emi said 'remembered' on Telegram and wrote it in the skills, yet job 1 wrote NEW rows
+    3644 (H7477598) and 3658 (H7484417) on 16/12 from those emails: done refused them without rows as OTA notices.
+    A NEW whose received_at minute holds such a request and no 'Đơn phòng … thành công' is refused."""
+    news = [r for r in records if r.get("action") == "NEW"]
+    if mail is None or not news:
+        return
+    when = schema._date(news[0].get("received_at") or "", "%d/%m/%Y %H:%M")
+    if when is None:
+        return
+    start = when.replace(tzinfo=VN).astimezone(timezone.utc)
+    end = start + timedelta(minutes=1)
+    try:
+        got = mail.received_between(start.strftime("%Y-%m-%dT%H:%M:%SZ"), end.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except Exception as e:
+        out(f"GAP: mail not readable ({str(e).splitlines()[0][:120]}): MyTour availability request not checked")
+        return
+    asks = [m for m in got if is_mytour_availability(m.get("subject", ""))]
+    if asks and not any(MYTOUR_BOOKED.search(payments._plain(m.get("subject", ""))) for m in got):
+        raise Refused(f"MYTOUR AVAILABILITY REQUEST: {news[0].get('booking_ref')}, received_at "
+                      f"{news[0]['received_at']}: {asks[0].get('subject', '')[:90]!r} asks HAYA to accept or decline; "
+                      f"it is not a booking (Karen 14/12). No row, no ota-note: the reply with the concrete accept or "
+                      f"decline (draft-reply), then done <id> \"MYTOUR AVAILABILITY: no row, #n\". The NEW rows come from MyTour's 'Đơn phòng … thành công' email.")
+
+
 def check_cancel_amount(records, booking_rows):
     """No deposit received → no cancellation charge (Karen, 02/12, Prestige DMC PRT-10068803 / 02, CANCEL rows
     3017/3018 written with 5,950,000 each, nothing paid). Travel companies and direct guests: an OTA's charge comes
@@ -1893,6 +1942,7 @@ def sheet_append(sheet, data, out=print, live=None, st=None, mail=None):
     if not records:
         raise Refused("no rows given")
     check_stop_sale_leak(st, records, out=out)
+    check_not_mytour_availability(records, mail, out=out)
     rows = None
     elsewhere = None  # the live sheet's rows, read once: a booking from before 22/10 is only there (dev 30/10)
     cancelled_here = {p for rec in records if rec.get("action") == "CANCEL" for p in _parts(rec.get("booking_ref"))}

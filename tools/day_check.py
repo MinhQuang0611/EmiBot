@@ -44,7 +44,7 @@ NO_ROW_REASON = re.compile(r"inquiry|quote|báo giá|duplicate|trùng|same booki
                            r"forward|Palma|NO REPLY|ANSWERED BY STAFF|sheet-update|updated row|không cần row|no row "
                            r"needed|hỏi giá|special request|yêu cầu đặc biệt|pick-?up|đưa đón|upgrade|"
                            r"extension|gia hạn|reminder|nhắc|invoice|hoá đơn|hóa đơn|VAT|not a booking|noise|"
-                           r"marketing|no action|not needed|voucher as link|front office asked|STOP SALE LEAK",
+                           r"marketing|no action|not needed|voucher as link|front office asked|STOP SALE LEAK|MYTOUR AVAILABILITY",
                            re.I)
 
 
