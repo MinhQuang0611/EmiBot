@@ -43,7 +43,11 @@ FRONT_OFFICE = "haya@haya-hotels.com"
 # dev, 2026-11-22 (reply to Trip.com Lodging Support on the stop-sale thread, "Thank you for your email. We look
 # forward to welcoming your guests."): "Email đơn giản cảm ơn Khách thì ko cần phải duyệt. Được auto gửi" (thanks).
 AUTO_KINDS = ("deposit_reminder", "balance_reminder", "ota_note", "pickup", "booking_status", "cancellation",
-              "stop_sales", "thanks")
+              "stop_sales", "thanks", "payment_status")
+# dev, 2026-12-16 (Karen's Grokbot template "HAYA_arrivals_17-23Dec_payment.xlsx"; "gửi qua email sales@ cho HAYA", "làm cho cả
+# emi gửi mail"): Sunny writes the payment status of next 7 days' arrivals each morning; Emi emails that file to sales@ itself,
+# addressed to sales@ alone (payment-status command).
+PAYMENT_STATUS_TO = "sales@haya-hotels.com"
 # A thanks reply is a short courtesy and nothing else (email-templates.md 9): no figure, date or booking number, no
 # question, no promise. Anything more is a --kind reply a person reads.
 # Widened (Karen, 2026-12-08, written then only in the host's AGENTS.md; code matched dev 2026-12-10): "simple thanks,
@@ -160,6 +164,10 @@ def auto_send_refusal(kind, to, cc, bcc, text):
         from .stop_sales import RECIPIENTS
         if to or cc or sorted(bcc) != sorted(a.lower() for a in RECIPIENTS):
             return "a stop-sale chart goes Bcc to the partner list alone, no To or Cc"
+        return ""
+    if kind == "payment_status":
+        if to != [PAYMENT_STATUS_TO] or cc or bcc:
+            return f"the payment-status file goes to {PAYMENT_STATUS_TO} alone"
         return ""
     if bcc:
         return "it has Bcc recipients"
