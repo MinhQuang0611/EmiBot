@@ -251,14 +251,14 @@ def drop_stuck_orphans(mail, now=None):
     return gone
 
 
-def recheck_stop_sale_declines(mail, chart=None, now=None):
-    """Dev 18/12 (Trip.com 1433816956494328 NG/HAN LIANG, decline draft still in Drafts at 16:42 after the fix of
-    14:41): a stop-sale decline written before Long's rule of 18/12 — a night his newest hourly chart has reopened is
-    sold — stays wrong in Drafts. Every open decline is put against his newest chart; when it stops none of the
-    booking's nights any more, the draft goes to Deleted Items, the leak record is dropped and the booking email is
-    no longer marked done, so job 1 takes it again as MISSED EARLIER (rows + intake note). A chart Emi can't read or an
-    old one changes nothing."""
-    from . import emi, review, stop_sales
+def recheck_stop_sale_declines(mail, sheet=None, chart=None, now=None):
+    """Dev 18/12 (Trip.com 1433816956494328 NG/HAN LIANG: decline #3528 still in Drafts at 16:42, the booking already
+    on the sheet as row 3749, built as group 32286, Karen having taken it despite the stop sale). An open stop-sale
+    decline is withdrawn — draft to Deleted Items, review denied, leak record dropped, one line in the draft tab — when
+    (a) the booking is on the intake sheet and not cancelled: it was accepted; or (b) Long's newest hourly chart stops
+    none of its nights any more (his rule of 18/12): then the email is also no longer marked done, so job 1 enters
+    the booking again as MISSED EARLIER. A chart Emi can't read or an old one changes nothing for (b)."""
+    from . import emi, operators, review, stop_sales
     from .state import hold_lock, REVIEW_OPEN
     fixed = []
     try:
@@ -268,39 +268,50 @@ def recheck_stop_sale_declines(mail, chart=None, now=None):
                  if r.get("kind") == "stop_sale_decline" and r.get("status") in (REVIEW_OPEN, "approved")]
         if not open_:
             return fixed
-        data = chart if chart is not None else emi.load_stop_sale()[0]
+        rows = sheet.rows() if sheet is not None else []
+        data, tg = chart, config.telegram()
         when = now or datetime.now(timezone.utc)
-        tg = config.telegram()
         for n, r in open_:
             ref = r.get("ref") or ""
             leak = (st.data.get("stop_sale_leaks") or {}).get(ref) or {}
-            hits = []
-            for part in (leak.get("nights") or "").split(","):
-                m = re.match(r"\s*(\d{2}/\d{2}/\d{4})\s+(\S+)", part)
-                if m:
-                    hits.append((datetime.strptime(m.group(1), "%d/%m/%Y").date(), m.group(2).upper(), None))
-            if not hits:
-                continue
-            stopped, why = stop_sales.still_closed(hits, data, when, emi._today_vn())
-            if stopped is None or stopped:
-                continue  # can't tell, or a night is still stopped: the decline stands
+            state = emi.booking_state(rows, ref) if rows else []
+            if state and not operators.cancelled(state):
+                why = f"the booking is on the intake sheet (row {state[0]['_row']}): accepted"
+                line = (f"booking đã có trên intake sheet (dòng {state[0]['_row']}"
+                        + (f", group #{state[0].get('ezfolio_group_code')}" if state[0].get("ezfolio_group_code")
+                           else "") + "), đã nhận")
+                again = False
+            else:
+                hits = []
+                for part in (leak.get("nights") or "").split(","):
+                    m = re.match(r"\s*(\d{2}/\d{2}/\d{4})\s+(\S+)", part)
+                    if m:
+                        hits.append((datetime.strptime(m.group(1), "%d/%m/%Y").date(), m.group(2).upper(), None))
+                if not hits:
+                    continue
+                if data is None:
+                    data = emi.load_stop_sale()[0]
+                stopped, _ = stop_sales.still_closed(hits, data, when, emi._today_vn())
+                if stopped is None or stopped:
+                    continue  # can't tell, or a night is still stopped: the decline stands
+                made = data.get("created")
+                at = f" of {made.astimezone(emi.VN):%d/%m %H:%M}" if made else ""
+                why = f"stop sale reopened in Long's chart{at}: booking accepted, job 1 enters it again"
+                line = f"bảng stop sale mới nhất của Long đã mở lại {leak.get('nights')}: nhận booking, job 1 ghi lại vào intake sheet"
+                again = True
             if review.in_outlook(r) and mail.get_draft(r["draft_id"]) is not None:
                 mail.delete_draft(r["draft_id"])
-            made = data.get("created")
-            note = ("stop sale reopened in Long's chart" + (f" of {made.astimezone(emi.VN):%d/%m %H:%M}" if made else "")
-                    + ": booking accepted, job 1 enters it again")
-            st.close_review(n, "denied", note)
-            st.data["stop_sale_leaks"].pop(ref, None)
-            if r.get("source"):
+            st.close_review(n, "denied", why)
+            (st.data.get("stop_sale_leaks") or {}).pop(ref, None)
+            if again and r.get("source"):
                 st.data["processed"].pop(r["source"], None)
             st.save()
             fixed.append(n)
-            print(f"stop-sale decline #{n} {ref} withdrawn: {note}", file=sys.stderr)
+            print(f"stop-sale decline #{n} {ref} withdrawn: {why}", file=sys.stderr)
             try:
                 if tg is not None:
-                    tg.send(f"↩️ #{n} <b>{telegram_esc(ref)}</b>: draft từ chối stop sale đã chuyển vào Deleted "
-                            f"Items, đừng gửi. Bảng stop sale mới nhất của Long đã mở lại {telegram_esc(leak['nights'])}"
-                            f": nhận booking, job 1 ghi lại vào intake sheet.", topic="draft")
+                    tg.send(f"↩️ #{n} <b>{telegram_esc(ref)}</b>: draft từ chối stop sale đã chuyển vào Deleted Items, "
+                            f"đừng gửi. Lý do: {telegram_esc(line)}.", topic="draft")
             except Exception as e:
                 print(f"GAP: Telegram line for #{n} not sent ({str(e).splitlines()[0][:120]})", file=sys.stderr)
     except Exception as e:
@@ -355,7 +366,7 @@ def main(argv):
             mail, sheet = config.mail(), config.sheet()
             auto_attach(mail, sheet)  # before the keys: an attached draft is no longer owed
             drop_stuck_orphans(mail)
-            recheck_stop_sale_declines(mail)
+            recheck_stop_sale_declines(mail, sheet)
             st = config.state()
             keys = confirmation_work(mail, sheet, st) + alert_build_stuck(mail, sheet)
             pegas_confirm(mail, sheet)
