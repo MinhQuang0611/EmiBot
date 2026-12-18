@@ -100,7 +100,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from . import anex_recon, attachments, auto_reply, config, drive, stop_sales, telegram
-from .graph_mail import (ACCOUNTING, AUTO_KINDS, CHECK_LINE as CHECK_MARK, DO_NOT_SEND, NO_INVOICE, STOP_LINES,
+from .graph_mail import (ACCOUNTING, AUTO_KINDS, CHECK_LINE as CHECK_MARK, DO_NOT_SEND, NO_INVOICE, PAYMENT_STATUS_TO, STOP_LINES,
                          SendBlocked, clean_subject, inbound_thanks_refusal, is_internal, share_links,
                          thanks_refusal)
 from . import httpjson
@@ -3027,6 +3027,91 @@ def draft_stop_sales(mail, st, tg, chart, text, subject, out=print):
     return n
 
 
+# ---- payment status of next 7 days' arrivals (dev, 2026-12-16) ----
+# Karen's Grokbot template "HAYA_arrivals_17-23Dec_payment.xlsx"; the dev: "gửi qua email (sales@ cho HAYA …)", "làm cho cả emi
+# gửi mail". Sunny's command cron "haya-payment7" (08:00, Sunny_setup tools/haya_payment7.py) writes the file and latest.json in
+# $HAYA_SHARED_DIR/payment-status (default /data/shared, as the shared HAYA notes) and sends it to the AI + FO Zalo group; this
+# command (job, 08:15) emails that same file to sales@ alone, once a day. EMI_AUTO_SEND names payment_status → sent at once;
+# otherwise it waits in Drafts like any draft.
+PAYMENT_STATUS_DIR = os.path.join(os.environ.get("HAYA_SHARED_DIR", "/data/shared"), "payment-status")
+
+
+def load_payment_status(folder=PAYMENT_STATUS_DIR, today=None):
+    """(Sunny's file of today as {name, data, from, to, n, count, made_at}, "") or (None, why there is no email today)."""
+    today = today or _today_vn()
+    try:
+        with open(os.path.join(folder, "latest.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError) as e:
+        return None, f"Sunny's payment-status file not found ({type(e).__name__})"
+    if meta.get("test") or not str(meta.get("made_at", "")).startswith(today.isoformat()):
+        return None, f"Sunny's payment-status file is from {meta.get('made_at') or '?'}, not today"
+    name = os.path.basename(str(meta.get("name") or ""))
+    if not name.lower().endswith(".xlsx"):
+        return None, "Sunny's latest.json names no .xlsx file"
+    try:
+        with open(os.path.join(folder, name), "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return None, f"{name} not readable ({type(e).__name__})"
+    return {**meta, "name": name, "data": data}, ""
+
+
+def payment_status_text(meta):
+    count = meta.get("count") or {}
+    order = ["Pay at hotel", "Unpaid", "Partly paid", "Payment not recorded", "Paid in full", "Prepaid via OTA/B2B",
+             "Points redemption"]
+    lines = [f"- {k}: {count[k]}" for k in order if count.get(k)] + [f"- {k}: {v}" for k, v in count.items() if k not in order]
+    return "\n".join(["Dear team,", "",
+                       f"Attached is the payment status of all HAYA bookings arriving {meta.get('from')} – {meta.get('to')} "
+                       f"({meta.get('n')} bookings), made from the Intake sheet this morning.", "", *lines, "",
+                       'Received = payments recorded on the Intake sheet (Payment 1 / 2). Please check the bookings marked '
+                       '"Pay at hotel", "Unpaid" and "Payment not recorded".', "", "Best regards,", "Emi"])
+
+
+def run_payment_status(mail, st, tg, meta, preview=False, out=print):
+    """Email Sunny's payment-status file of today to sales@ alone, once a day."""
+    today = _today_vn()
+    last = st.data.get("payment_status_report") or {}
+    subject = f"HAYA – payment status, arrivals {str(meta.get('from'))[:5]}–{meta.get('to')}"
+    out(f"PAYMENT STATUS {today:%d/%m/%Y}: {meta['name']} ({meta.get('n')} bookings, made {meta.get('made_at')})"
+        + (f", last emailed {last['at']}" if last.get("at") else ""))
+    if last.get("date") == today.isoformat():
+        out("PAYMENT STATUS: already emailed today, nothing to send")
+        return None
+    text = payment_status_text(meta)
+    if preview:
+        out(text)
+        return None
+    to = [PAYMENT_STATUS_TO]
+    auto = "payment_status" in auto_send_kinds()
+    files = [(meta["name"], meta["data"], stop_sales.XLSX)]
+    if telegram_first(tg) and not auto:  # as the stop-sale list: Telegram first, Outlook on Accept
+        n = review.propose(mail, st, tg, pending_store(), how="new", source="", kind="payment_status", text=text, to=to,
+                           files=files, new_subject=subject)
+        st.record_draft(review.PENDING + n, "", 0, "payment_status")
+        st.data["payment_status_report"] = {"date": today.isoformat(), "at": datetime.now(VN).strftime("%d/%m/%Y %H:%M"),
+                                            "file": meta["name"], "review": n}
+        out(f"payment-status draft #{n} sent to Telegram for review, not in Outlook until Accept: {review.PENDING}{n}")
+        return n
+    d = mail.create_new_draft(to, subject, text)
+    try:
+        mail.add_attachment(d["id"], meta["name"], meta["data"], content_type=stop_sales.XLSX)
+    except Exception:  # an email without its file must not sit in Drafts; the next run writes it again
+        mail.delete_draft(d["id"])
+        raise
+    st.record_draft(d["id"], "", 0, "payment_status")
+    n = review.opened(mail, st, tg, d["id"], how="new", source="", kind="payment_status", text=text, to=to,
+                      attachments=[meta["name"]], notice=not auto)
+    st.data["payment_status_report"] = {"date": today.isoformat(), "at": datetime.now(VN).strftime("%d/%m/%Y %H:%M"),
+                                        "file": meta["name"], "review": n}
+    if auto:
+        auto_send(mail, st, tg, n, d, SimpleNamespace(kind="payment_status", ref=""), text, out=out)
+    else:
+        out(f"payment-status draft #{n} saved in Drafts: {d['id']} (to {PAYMENT_STATUS_TO})")
+    return n
+
+
 def load_stop_sale(out=print):
     """(Long's newest OTA chart, the transport to export it), or (None, the reason it can't be read)."""
     try:
@@ -5285,6 +5370,8 @@ def parser():
     s = sub.add_parser("stop-sales", help="Long's stop-sale chart to the partners, only when the closed nights changed")
     s.add_argument("--preview", action="store_true", help="read Long's chart and print the changes: no email, nothing "
                                                          "remembered")
+    s = sub.add_parser("payment-status", help="Sunny's payment status of next 7 days' arrivals (.xlsx) to sales@, once a day")
+    s.add_argument("--preview", action="store_true", help="print the email it would write: no draft, nothing remembered")
     s = sub.add_parser("cancel-fee", help="TA cancellation charge for a booking on the sheet")
     s.add_argument("booking_ref")
     s.add_argument("--cancelled-at", help="'DD/MM/YYYY HH:MM' Vietnam time the cancellation email arrived (default now)")
@@ -5524,6 +5611,16 @@ def main(argv=None):
             if not args.preview:
                 st.save()
                 sync_stop_sale_history_safe(mail, st)
+                st.save()
+        elif c == "payment-status":
+            meta, why = load_payment_status()
+            if meta is None:
+                print(f"PAYMENT STATUS NOT SENT: {why}")
+                return 0
+            tg = None if args.preview else config.telegram()
+            mail = None if args.preview else config.mail()
+            run_payment_status(mail, st, tg, meta, preview=args.preview)
+            if not args.preview:
                 st.save()
         elif c == "stop-sales-history":
             if args.check:
