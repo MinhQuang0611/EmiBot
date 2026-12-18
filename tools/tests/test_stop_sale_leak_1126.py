@@ -274,3 +274,33 @@ class LeakTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaleDeclineTest(LeakTest):
+    """Dev 18/12 (Trip.com 1433816956494328): declines drafted before Long's 18/12 rule stayed in Drafts. The 15-minute
+    check withdraws one whose nights Long's newest chart has reopened, and job 1 takes the email again."""
+    def recheck(self, data):
+        from tools import config, precheck
+        self.st.data["processed"]["sim-01-new-1512"] = {"at": "2026-12-18T00:30:00+00:00", "outcome": "STOP SALE LEAK"}
+        self.st.save()
+        with mock.patch.object(config, "state", return_value=self.st), \
+                mock.patch.object(config, "state_path", return_value=self.st.path), \
+                mock.patch.object(config, "telegram", return_value=None):
+            return precheck.recheck_stop_sale_declines(self.mail, chart=data)
+
+    def test_reopened_decline_withdrawn_and_email_taken_again(self):
+        self.leak()
+        self.decline(self.TEXT)
+        n = max(self.st.data["reviews"], key=int)
+        self.assertEqual(self.recheck(long_chart([])), [n])
+        self.assertEqual(self.st.data["reviews"][n]["status"], "denied")
+        self.assertNotIn(MG_REF, self.st.data["stop_sale_leaks"])
+        self.assertNotIn("sim-01-new-1512", self.st.data["processed"])
+
+    def test_still_stopped_or_unreadable_chart_keeps_the_decline(self):
+        self.leak()
+        self.decline(self.TEXT)
+        n = max(self.st.data["reviews"], key=int)
+        self.assertEqual(self.recheck(long_chart(QPL[:1])), [])  # 02/01 still stopped
+        self.assertEqual(self.recheck(long_chart([], hours_old=5)), [])  # old chart: can't tell
+        self.assertEqual(self.st.data["reviews"][n]["status"], "pending")

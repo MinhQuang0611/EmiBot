@@ -66,3 +66,25 @@ class StuckOrphanTest(BeforePdfTest):
                  "bodyPreview": "Dear team, thank you"}
         deleted, _ = self.drafts(tracked, recent, plain)
         self.assertEqual(deleted, [])
+
+
+class DraftDiffersTest(BeforePdfTest):
+    def test_dates_and_total_checked(self):
+        from tools.tests.test_confirmation_before_pdf_1107 import BODY
+        state = [{**PEGAS, **BUILT}]
+        self.assertEqual(precheck.draft_differs(BODY, state), [])
+        moved = [{**PEGAS, **BUILT, "departure": "20/01/2027"}]
+        self.assertIn("departure 20/01/2027", precheck.draft_differs(BODY, moved)[0])
+        priced = BODY.replace("Meal plan: HB", "Total: 25,150,000 VND")
+        self.assertIn("total 24,150,000", precheck.draft_differs(priced, state)[0])
+        self.assertEqual(precheck.draft_differs(priced.replace("25,150,000", "24.150.000"), state), [])
+
+    def test_changed_booking_not_auto_attached(self):
+        n = self.draft()
+        sheet = FakeSheet({**PEGAS, **BUILT, "departure": "20/01/2027"})
+        with mock.patch.object(config, "state", return_value=self.st), \
+                mock.patch.object(config, "state_path", return_value=self.st.path), \
+                mock.patch.object(config, "telegram", return_value=None), \
+                mock.patch.object(emi, "pdf_fetch", self.fake_pdf):
+            self.assertEqual(precheck.auto_attach(self.mail, sheet), [])
+        self.assertTrue(self.st.data["reviews"][n]["awaiting_pdf"])

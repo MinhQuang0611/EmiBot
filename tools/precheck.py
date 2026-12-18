@@ -13,6 +13,7 @@ Cron line:  python -m tools.precheck inbox && <start Emi with job 1>
 that exits 1 as a failed run (audit 30/10: every quiet safety-net run showed as "Bash failed").
 """
 import json
+import re
 import os
 import sys
 import time
@@ -156,6 +157,11 @@ def auto_attach(mail, sheet, now=None):
                 mine = emi._booking_row(sheet, r)
                 if not (emi._built(mine) or emi._rebuilt_row(sheet, r, mine)):
                     continue  # not built yet: the next run looks again
+                off = draft_differs(r.get("text") or "", emi.booking_state(rows, ref))
+                if off:  # written before a change: job 2's model compares it with the PDF and redrafts (no auto-attach)
+                    print(f"auto-attach: #{n} {ref} NOT attached, the draft differs from the booking now: "
+                          f"{'; '.join(off)}. Left for job 2", file=sys.stderr)
+                    continue
                 emi.confirmation_attach(mail, sheet, st, SimpleNamespace(n=str(n), attach=[]), tg=tg,
                                         out=lambda s: print(s, file=sys.stderr), now=now)
                 done.append(n)
@@ -170,6 +176,32 @@ def auto_attach(mail, sheet, now=None):
     except Exception as e:
         print(f"auto-attach failed: {e}", file=sys.stderr)
     return done
+
+
+def _date_forms(d):
+    """'14/02/2027' as a draft may write it: 14/02/2027, 14.02.2027, 14-02-2027, 14/2/2027."""
+    dd, mm, yy = d.day, d.month, d.year
+    return {f"{dd:02d}/{mm:02d}/{yy}", f"{dd:02d}.{mm:02d}.{yy}", f"{dd:02d}-{mm:02d}-{yy}", f"{dd}/{mm}/{yy}"}
+
+
+def draft_differs(text, state):
+    """What in a before-PDF draft no longer matches the booking as it stands (dev 18/12: "nhiều draft vẫn đang lưu
+    thông tin sai" — a draft written on the first email, the booking changed before the build). Arrival, departure
+    and total must be in the text as the sheet has them now; a total the text doesn't name at all is not checked
+    (some operator confirmations carry none). [] = nothing found wrong."""
+    from . import operators
+    if not state:
+        return ["booking not on the sheet"]
+    head, off = state[0], []
+    for label, key in (("arrival", "arrival"), ("departure", "departure")):
+        d = operators._date(head.get(key))
+        if d and not any(f in text for f in _date_forms(d)):
+            off.append(f"{label} {d:%d/%m/%Y} not in the draft")
+    total = payments.total_of(state)
+    figures = {int(re.sub(r"[.,\s]", "", m)) for m in re.findall(r"\d{1,3}(?:[.,\s]\d{3}){2,}", text)}
+    if total and figures and int(total) not in figures:
+        off.append(f"total {payments.money(total)} not in the draft (it has {', '.join(map(payments.money, sorted(figures)))})")
+    return off
 
 
 def drop_stuck_orphans(mail, now=None):
@@ -219,6 +251,63 @@ def drop_stuck_orphans(mail, now=None):
     return gone
 
 
+def recheck_stop_sale_declines(mail, chart=None, now=None):
+    """Dev 18/12 (Trip.com 1433816956494328 NG/HAN LIANG, decline draft still in Drafts at 16:42 after the fix of
+    14:41): a stop-sale decline written before Long's rule of 18/12 — a night his newest hourly chart has reopened is
+    sold — stays wrong in Drafts. Every open decline is put against his newest chart; when it stops none of the
+    booking's nights any more, the draft goes to Deleted Items, the leak record is dropped and the booking email is
+    no longer marked done, so job 1 takes it again as MISSED EARLIER (rows + intake note). A chart Emi can't read or an
+    old one changes nothing."""
+    from . import emi, review, stop_sales
+    from .state import hold_lock, REVIEW_OPEN
+    fixed = []
+    try:
+        hold_lock(config.state_path())
+        st = config.state()
+        open_ = [(n, r) for n, r in st.data["reviews"].items()
+                 if r.get("kind") == "stop_sale_decline" and r.get("status") in (REVIEW_OPEN, "approved")]
+        if not open_:
+            return fixed
+        data = chart if chart is not None else emi.load_stop_sale()[0]
+        when = now or datetime.now(timezone.utc)
+        tg = config.telegram()
+        for n, r in open_:
+            ref = r.get("ref") or ""
+            leak = (st.data.get("stop_sale_leaks") or {}).get(ref) or {}
+            hits = []
+            for part in (leak.get("nights") or "").split(","):
+                m = re.match(r"\s*(\d{2}/\d{2}/\d{4})\s+(\S+)", part)
+                if m:
+                    hits.append((datetime.strptime(m.group(1), "%d/%m/%Y").date(), m.group(2).upper(), None))
+            if not hits:
+                continue
+            stopped, why = stop_sales.still_closed(hits, data, when, emi._today_vn())
+            if stopped is None or stopped:
+                continue  # can't tell, or a night is still stopped: the decline stands
+            if review.in_outlook(r) and mail.get_draft(r["draft_id"]) is not None:
+                mail.delete_draft(r["draft_id"])
+            made = data.get("created")
+            note = ("stop sale reopened in Long's chart" + (f" of {made.astimezone(emi.VN):%d/%m %H:%M}" if made else "")
+                    + ": booking accepted, job 1 enters it again")
+            st.close_review(n, "denied", note)
+            st.data["stop_sale_leaks"].pop(ref, None)
+            if r.get("source"):
+                st.data["processed"].pop(r["source"], None)
+            st.save()
+            fixed.append(n)
+            print(f"stop-sale decline #{n} {ref} withdrawn: {note}", file=sys.stderr)
+            try:
+                if tg is not None:
+                    tg.send(f"↩️ #{n} <b>{telegram_esc(ref)}</b>: draft từ chối stop sale đã chuyển vào Deleted "
+                            f"Items, đừng gửi. Bảng stop sale mới nhất của Long đã mở lại {telegram_esc(leak['nights'])}"
+                            f": nhận booking, job 1 ghi lại vào intake sheet.", topic="draft")
+            except Exception as e:
+                print(f"GAP: Telegram line for #{n} not sent ({str(e).splitlines()[0][:120]})", file=sys.stderr)
+    except Exception as e:
+        print(f"stop-sale decline recheck failed: {e}", file=sys.stderr)
+    return fixed
+
+
 def telegram_esc(s):
     from . import telegram
     return telegram.esc(s)
@@ -266,6 +355,7 @@ def main(argv):
             mail, sheet = config.mail(), config.sheet()
             auto_attach(mail, sheet)  # before the keys: an attached draft is no longer owed
             drop_stuck_orphans(mail)
+            recheck_stop_sale_declines(mail)
             st = config.state()
             keys = confirmation_work(mail, sheet, st) + alert_build_stuck(mail, sheet)
             pegas_confirm(mail, sheet)
