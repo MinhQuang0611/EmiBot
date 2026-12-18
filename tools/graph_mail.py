@@ -753,7 +753,7 @@ class GraphMail:
         return {(h.get("name") or "").lower(): h.get("value") or "" for h in got}
 
     def list_drafts(self, only_emi=False):
-        q = self._query(select="id,subject,toRecipients,createdDateTime,lastModifiedDateTime,categories,conversationId", top="200")
+        q = self._query(select="id,subject,toRecipients,createdDateTime,lastModifiedDateTime,categories,conversationId,bodyPreview", top="200")
         drafts = list(self._pages(f"/mailFolders/drafts/messages?{q}"))
         if only_emi:
             drafts = [d for d in drafts if EMI_CATEGORY in d.get("categories", [])]

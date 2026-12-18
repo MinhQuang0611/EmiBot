@@ -4252,7 +4252,8 @@ def run_confirmations_due(mail, sheet, st, out=print):
 def report_orphans(mail, st, out=print, now=None):
     """Emi's drafts in Outlook that no open review tracks (Karen 15/11, Happy Vivu HV 327MPQ1151126: the confirmation
     written before the PDF stayed in Drafts with DO NOT SEND after the full confirmation #975 had gone out on 14/11;
-    nothing tracked it, so it was never attached, denied or reported). Listed, never deleted by Emi."""
+    nothing tracked it, so it was never attached, denied or reported). Listed here; since 18/12 one still opening with
+    DO NOT SEND is moved to Deleted Items by the 15-minute check (precheck.drop_stuck_orphans)."""
     try:
         drafts = mail.list_drafts(only_emi=True)
     except Exception as e:

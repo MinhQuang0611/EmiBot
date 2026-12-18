@@ -128,6 +128,102 @@ def alert_build_stuck(mail, sheet):
         return []
 
 
+def auto_attach(mail, sheet, now=None):
+    """Dev 18/12 (Odeon 1244511, group 32288 built, draft still DO NOT SEND UNTIL PDF IS ATTACHED: "toàn phải nhắc
+    Emi check lại PDF attach"): putting the PDF on a confirmation drafted before it needs no model, so the 15-minute
+    check does it itself, every built booking, every run. Before, only job 2's model ran confirmation-attach, and
+    should_wake let it sleep 4 hours when a run skipped the ATTACH line. A refusal holds the booking with its ⚠️ as
+    the command does; the side job's own failure never changes the check's answer."""
+    from types import SimpleNamespace
+    from . import emi, operators, review
+    from .state import hold_lock, REVIEW_OPEN
+    done = []
+    try:
+        hold_lock(config.state_path())
+        st = config.state()
+        tg = config.telegram()
+        emi.tidy_awaiting(mail, sheet, st, out=lambda s: print(s, file=sys.stderr))
+        rows = None
+        for (ref, row), draft_id in list(st.awaiting_pdf().items()):
+            n = st.review_by_draft(draft_id)
+            r = st.data["reviews"].get(n) if n else None
+            if r is None or r["status"] != REVIEW_OPEN or (r.get("ota_row") and r.get("action") == "NEW"):
+                continue
+            rows = sheet.rows() if rows is None else rows
+            if operators.cancelled(emi.booking_state(rows, ref) or []):
+                continue
+            try:
+                mine = emi._booking_row(sheet, r)
+                if not (emi._built(mine) or emi._rebuilt_row(sheet, r, mine)):
+                    continue  # not built yet: the next run looks again
+                emi.confirmation_attach(mail, sheet, st, SimpleNamespace(n=str(n), attach=[]), tg=tg,
+                                        out=lambda s: print(s, file=sys.stderr), now=now)
+                done.append(n)
+                print(f"auto-attach: #{n} {ref} PDF attached", file=sys.stderr)
+            except emi.Refused as e:
+                print(f"auto-attach: #{n} {ref} refused: {e}", file=sys.stderr)
+            except Exception as e:
+                print(f"auto-attach: #{n} {ref} failed: {str(e).splitlines()[0][:200]}", file=sys.stderr)
+            finally:
+                st.save()
+        st.save()
+    except Exception as e:
+        print(f"auto-attach failed: {e}", file=sys.stderr)
+    return done
+
+
+def drop_stuck_orphans(mail, now=None):
+    """Dev 18/12 (Odeon 1244511): the confirmation drafted before the PDF on 16/12 22:01 lost its record when the
+    booking was cancelled and booked again (17/12); job 2 made the full confirmation #3549, sales@ sent it 18/12 11:57,
+    and the old draft sat in Drafts with DO NOT SEND UNTIL PDF IS ATTACHED, reported every run as "xoá draft này
+    trong Outlook" for a person who never did. An Emi draft that no review tracks and still opens with a DO NOT SEND
+    line can never be finished or sent as it is: moved to Deleted Items (a person can get it back), one line in the
+    draft tab. If its booking still lacks a confirmation, confirmations-due owes it again from the Sent mail."""
+    from . import emi
+    from .graph_mail import STOP_LINES
+    from .state import hold_lock, REVIEW_OPEN
+    gone = []
+    try:
+        hold_lock(config.state_path())
+        st = config.state()
+        tracked = {r.get("draft_id") for r in st.data["reviews"].values()
+                   if r.get("status") in (REVIEW_OPEN, "approved")}
+        tracked |= set(st.awaiting_pdf().values())
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=1)
+        tg = None
+        for d in mail.list_drafts(only_emi=True):
+            made = datetime.fromisoformat((d.get("createdDateTime") or "").replace("Z", "+00:00") or cutoff.isoformat())
+            preview = (d.get("bodyPreview") or "").lstrip()
+            if d["id"] in tracked or made >= cutoff or not any(preview.startswith(s) for s in STOP_LINES):
+                continue
+            try:
+                mail.delete_draft(d["id"])
+            except Exception as e:
+                print(f"orphan draft '{d.get('subject', '')}' not removed: {str(e).splitlines()[0][:160]}",
+                      file=sys.stderr)
+                continue
+            gone.append(d)
+            print(f"orphan draft '{d.get('subject', '')}' made {made.astimezone(emi.VN):%d/%m %H:%M} (DO NOT SEND, "
+                  f"no review tracks it) moved to Deleted Items", file=sys.stderr)
+            try:
+                tg = tg or config.telegram()
+                if tg is not None:
+                    tg.send(f"🗑 Draft cũ <b>{telegram_esc(d.get('subject', ''))}</b> "
+                            f"({made.astimezone(emi.VN):%d/%m %H:%M}, còn dòng DO NOT SEND, không còn được theo dõi) "
+                            f"đã chuyển vào Deleted Items. Booking thiếu xác nhận thì job 2 soạn lại.", topic="draft")
+            except Exception as e:
+                print(f"GAP: Telegram line for the removed draft not sent ({str(e).splitlines()[0][:120]})",
+                      file=sys.stderr)
+    except Exception as e:
+        print(f"orphan draft check failed: {e}", file=sys.stderr)
+    return gone
+
+
+def telegram_esc(s):
+    from . import telegram
+    return telegram.esc(s)
+
+
 def pegas_confirm(mail, sheet):
     """Dev 20/11: Emi presses Confirm on the Pegas provider site once HAYA's confirmation has gone to Pegas
     (tools/pegasys.py). A side job of the 15-minute confirmation check, like the build-stuck alert: no model, and its
@@ -168,6 +264,9 @@ def main(argv):
             work = inbox_has_work(config.mail(), st, leftovers=agent)
         elif argv[0] == "confirmations":
             mail, sheet = config.mail(), config.sheet()
+            auto_attach(mail, sheet)  # before the keys: an attached draft is no longer owed
+            drop_stuck_orphans(mail)
+            st = config.state()
             keys = confirmation_work(mail, sheet, st) + alert_build_stuck(mail, sheet)
             pegas_confirm(mail, sheet)
             # the 15-minute check (no --agent) starts job 2 on "work": only for work it wasn't woken for (dev 26/11)
