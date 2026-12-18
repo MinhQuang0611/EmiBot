@@ -3128,11 +3128,15 @@ def stop_sale_hits(spans, code, arrival, departure, received):
     return stop_sales.leaks(spans, code, a.date(), d.date(), when)
 
 
-def check_stop_sale_leak(st, records, out=print):
+def check_stop_sale_leak(st, records, out=print, chart=None):
     """dev, 2026-11-26 (MG AGIN303795261, Tiket 80887501): a NEW booking from a stop-sale partner on nights the
     partner had been told were stopped (24 hours before it came in, still stopped) is not accepted: no row, the
     partner is told (draft-reply --kind stop_sale_decline). A booking that came through SynXis was sold from HAYA's
-    own channel manager, not the partner's mistake: not checked."""
+    own channel manager, not the partner's mistake: not checked.
+    Long, 18/12 (Trip.com 1433816956494328, MG AGRU526570261284454 declined on 16/12's stop, both nights reopened by
+    his chart of 17/12 15:06): his tool opens and closes the extranets from its newest hourly chart, so a night that
+    chart sells is taken, and a chart Emi can't read or that is old declines nothing. chart: Long's newest chart
+    (tests), else read from Drive."""
     news = [r for r in records if r.get("action") == "NEW"]
     if not news:
         return
@@ -3151,7 +3155,23 @@ def check_stop_sale_leak(st, records, out=print):
                                r.get("received_at"))
     if not hits:
         return
+    data = chart if chart is not None else load_stop_sale()[0]
+    now = datetime.now(timezone.utc)
+    stopped, why = stop_sales.still_closed(hits, data, now, _today_vn())
+    if stopped is None:
+        out(f"STOP SALE NOT CHECKED: {company} {ref} is on nights the partners were told were stopped, but {why}: "
+            f"not declined, the row goes in. A person checks the extranet")
+        return
+    if len(stopped) < len(hits):
+        gone = ", ".join(f"{n:%d/%m/%Y} {c}" for n, c, _ in sorted(set(hits) - set(stopped)))
+        out(f"STOP SALE REOPENED: {gone} open again in Long's chart of "
+            f"{data['created'].astimezone(VN):%d/%m/%Y %H:%M}" if data.get("created") else
+            f"STOP SALE REOPENED: {gone} open again in Long's newest chart")
+    hits = stopped
+    if not hits:
+        return
     since = min(h[2] for h in hits).astimezone(VN)
+    made = f" ({data['created'].astimezone(VN):%d/%m/%Y %H:%M})" if data.get("created") else ""
     lines = ", ".join(f"{n:%d/%m/%Y} {c}" for n, c, _ in sorted(hits))
     st.data.setdefault("stop_sale_leaks", {})[ref] = {
         "partner": name, "to": list(stop_sales.PARTNERS[name][0]), "company": company, "nights": lines,
@@ -3159,7 +3179,8 @@ def check_stop_sale_leak(st, records, out=print):
         "at": datetime.now(VN).strftime("%d/%m/%Y %H:%M")}
     st.save()
     raise Refused(f"STOP SALE LEAK: {company} {ref}, received {news[0].get('received_at')}: {lines} stopped in the "
-                  f"chart sent to {name} since {since:%d/%m/%Y %H:%M} (Vietnam time). Not accepted (dev, 26/11): NO "
+                  f"chart sent to {name} since {since:%d/%m/%Y %H:%M} (Vietnam time), and still stopped in Long's "
+                  f"newest chart{made}. Not accepted (dev, 26/11): NO "
                   f"ROW. Reply: draft-reply <message_id> <body> --kind stop_sale_decline --ref \"{ref}\" "
                   f"(email-templates.md 9c; goes to {', '.join(stop_sales.PARTNERS[name][0])}); then done "
                   f"<message_id> \"STOP SALE LEAK: declined #n, no row\". Karen takes it all the same → "
@@ -3190,6 +3211,12 @@ def print_stop_sale_check(st, spec, out=print):
     spans = (st.data.get("stop_sales_history") or {}).get("spans") or {}
     hits = stop_sale_hits(spans, code, arrival, departure, received) if stop_sales.partner(company) else []
     name = stop_sales.partner(company)
+    if hits:  # Long, 18/12: a night his newest chart sells again is taken
+        stopped, why = stop_sales.still_closed(hits, load_stop_sale()[0], datetime.now(timezone.utc), _today_vn())
+        if stopped is None:
+            out(f"Long's newest chart not checked ({why}): no decline")
+            return []
+        hits = stopped
     out(f"{company} ({name or 'not a stop-sale partner'}) {code} {arrival}-{departure} received {received}: "
         + ("LEAK " + ", ".join(f"{n:%d/%m/%Y} since {s.astimezone(VN):%d/%m/%Y %H:%M}" for n, _, s in hits)
            if hits else "not a leak"))

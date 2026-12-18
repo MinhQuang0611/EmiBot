@@ -107,6 +107,7 @@ def load(call, folder_id):
     rows = call("GET", f"{SHEETS}/{f['id']}/values/{rng}").get("values", [])
     created = f.get("createdTime")
     return {"id": f["id"], "name": f["name"], "date": file_date(f["name"]), "closed": parse_list(rows),
+            "codes": parse_codes(rows),
             "created": datetime.fromisoformat(created.replace("Z", "+00:00")) if created else None}
 
 
@@ -272,6 +273,19 @@ def prune(spans, today):
 
 def _when(text):
     return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+def still_closed(hits, data, now, today):
+    """(hits Long's newest chart still stops, '') or (None, why it can't be told). Long's tool opens and closes the
+    rooms on the extranets itself from its newest chart, every hour (Long, 18/12: "trước khi từ chối booking vì Stop
+    Sale mọi người xem giờ cập nhật trên bảng, tool đã mở lại ngày đó thì cứ nhận"): a night it reopened is sold."""
+    if data is None:
+        return None, "Long's chart not readable"
+    why = stale(data, now, today)
+    if why:
+        return None, why
+    pairs, _ = closed_codes(data["closed"], data.get("codes") or {})
+    return [h for h in hits if (h[1], h[0]) in pairs], ""
 
 
 def leaks(spans, code, arrival, departure, received):

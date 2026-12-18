@@ -12,6 +12,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -41,6 +42,20 @@ def chart(lines, as_dates=False):
 
 QPL = [(date(2027, 1, d), "Quadruple", "QPL", "STOPPED") for d in (2, 3)]
 TPL = [(date(2026, 12, 27), "Triple", "TPL + TPL-SV", "NEW - 21/11/2026")]
+
+
+def long_chart(lines, hours_old=1):
+    """Long's newest OTA chart as stop_sales.load gives it: today's, made `hours_old` hours ago."""
+    rows = [HEADER] + [[f"{n:%d/%m/%Y}", f"{n:%a}", room, status, "0", codes] for n, room, codes, status in lines]
+    return {"id": "long", "name": "Stop Sale OTA — HAYA — today", "date": emi._today_vn(),
+            "closed": ss.parse_list(rows), "codes": ss.parse_codes(rows),
+            "created": datetime.now(timezone.utc) - timedelta(hours=hours_old)}
+
+
+def use_chart(test, data):
+    p = mock.patch.object(emi, "load_stop_sale", return_value=(data, None))
+    p.start()
+    test.addCleanup(p.stop)
 
 
 class FakeSent:
@@ -144,6 +159,7 @@ class HistoryTest(unittest.TestCase):
         self.assertIn("STOP SALE HISTORY", self.lines[0])
 
     def test_check_command(self):
+        use_chart(self, long_chart(QPL))
         emi.sync_stop_sale_history(FakeSent([sent("a", "2026-11-21T02:00:00Z", chart(QPL))]), self.st,
                                    out=self.lines.append)
         hits = emi.print_stop_sale_check(self.st, "MG|QPL|02/01/2027|04/01/2027|25/11/2026 23:49",
@@ -157,6 +173,7 @@ class HistoryTest(unittest.TestCase):
 class LeakTest(Base):
     def setUp(self):
         super().setUp()
+        use_chart(self, long_chart(QPL))
         emi.sync_stop_sale_history(FakeSent([sent("a", "2026-11-21T02:00:00Z", chart(QPL))]), self.st,
                                    out=lambda *_: None)
 
@@ -178,6 +195,26 @@ class LeakTest(Base):
                     booking(internal_notes="Accepted by Karen despite stop sale E-750")):
             emi.check_stop_sale_leak(self.st, [rec], out=self.lines.append)
         self.assertNotIn("stop_sale_leaks", self.st.data)
+
+    def test_reopened_in_longs_newest_chart_is_taken(self):
+        """Long, 18/12 (MG AGRU526570261284454, Trip.com 1433816956494328): his tool opens the extranets from his
+        newest hourly chart; a night it sells again is taken even if the partners' last email still stopped it."""
+        lines = []
+        with self.assertRaises(emi.Refused) as e:  # 02/01 still stopped there: declined for 02/01 only
+            emi.check_stop_sale_leak(self.st, [booking()], out=lines.append, chart=long_chart(QPL[:1]))
+        self.assertIn("02/01/2027 QPL", str(e.exception))
+        self.assertNotIn("03/01/2027", str(e.exception))
+        self.assertTrue(any("STOP SALE REOPENED: 03/01/2027 QPL" in x for x in lines))
+        self.st.data.pop("stop_sale_leaks")
+        emi.check_stop_sale_leak(self.st, [booking()], out=lines.append, chart=long_chart([]))
+        self.assertNotIn("stop_sale_leaks", self.st.data)
+
+    def test_longs_chart_unreadable_or_old_declines_nothing(self):
+        emi.check_stop_sale_leak(self.st, [booking()], out=self.lines.append, chart=long_chart(QPL, hours_old=5))
+        with mock.patch.object(emi, "load_stop_sale", return_value=(None, "no access")):
+            emi.check_stop_sale_leak(self.st, [booking()], out=self.lines.append)
+        self.assertNotIn("stop_sale_leaks", self.st.data)
+        self.assertIn("STOP SALE NOT CHECKED", self.lines[-1])
 
     def test_no_history_is_said(self):
         self.st.data.pop("stop_sales_history")
