@@ -937,6 +937,11 @@ class GraphMail:
             raise
         return d if d.get("isDraft") else None
 
+    def draft_link(self, draft_id):
+        """The draft's Outlook link (opens for whoever is signed in to the mailbox). Read only; Emi's own drafts."""
+        self._own_draft(draft_id)
+        return self._call("GET", f"/messages/{draft_id}?$select=id,webLink").get("webLink") or ""
+
     def _own_draft(self, draft_id):
         d = self.get_draft(draft_id)
         if d is None:
