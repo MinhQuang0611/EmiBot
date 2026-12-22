@@ -29,7 +29,7 @@ to write its own Python to reach the mailbox or the sheet (schedule.md says whic
                                                           # reply all by default, To and Cc kept
     python -m tools.emi draft-forward <message_id> <to> <body.txt> [--kind K --ref R --row N]
     python -m tools.emi forward-slip <message_id> <body.txt> [--ref R --row N]   # a payment slip to accounting: SENT at once
-    python -m tools.emi draft-attach <draft_id> <file>
+    python -m tools.emi draft-attach <draft_id | #n> <file>
     python -m tools.emi draft-link <n>                    # Outlook link of open draft #n (read only), for SUNNY NHỜ SOẠN MAIL
     python -m tools.emi forget-confirmation <ref> <row>   # only after a person deleted that confirmation draft
     python -m tools.emi quote --arrival DD/MM/YYYY --departure DD/MM/YYYY --adults N [--children "13;5"] [--rooms N] [--room-type X] [--alloc "STD:3,TPL:1"] [--twin] [--indian] [--channel TA|Direct]
@@ -2921,6 +2921,19 @@ def forward_slip(mail, st, args, tg=None, out=print):
 
 
 def draft_attach(mail, st, draft_id, path, out=print):
+    if re.fullmatch(r"#?\d+", draft_id.strip()):  # dev 22/12: staff's "attach it" through Sunny names draft #n
+        try:
+            n, r = st.review(_review_n(draft_id))
+        except KeyError as e:
+            raise Refused(str(e).strip("'\"")) from None
+        if r["status"] != REVIEW_OPEN:
+            raise Refused(f"#{n} is {r['status']}: nothing to attach to")
+        if r.get("awaiting_pdf") or r.get("awaiting_invoice"):
+            raise Refused(f"#{n} waits for its own PDF or invoice: confirmation-attach {n}")
+        if review.in_outlook(r) and mail.get_draft(r["draft_id"]) is None:
+            st.close_review(n, "gone", "no longer in Drafts: sent or deleted in Outlook")
+            raise Refused(f"#{n} is no longer in Drafts: a person sent or deleted it in Outlook")
+        draft_id = r["draft_id"]
     with open(path, "rb") as f:
         data = f.read()
     name = os.path.basename(path)
