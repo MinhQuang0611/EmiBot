@@ -30,6 +30,7 @@ to write its own Python to reach the mailbox or the sheet (schedule.md says whic
     python -m tools.emi draft-forward <message_id> <to> <body.txt> [--kind K --ref R --row N]
     python -m tools.emi forward-slip <message_id> <body.txt> [--ref R --row N]   # a payment slip to accounting: SENT at once
     python -m tools.emi draft-attach <draft_id> <file>
+    python -m tools.emi draft-link <n>                    # Outlook link of open draft #n (read only), for SUNNY NHỜ SOẠN MAIL
     python -m tools.emi forget-confirmation <ref> <row>   # only after a person deleted that confirmation draft
     python -m tools.emi quote --arrival DD/MM/YYYY --departure DD/MM/YYYY --adults N [--children "13;5"] [--rooms N] [--room-type X] [--alloc "STD:3,TPL:1"] [--twin] [--indian] [--channel TA|Direct]
     python -m tools.emi stop-sales [--preview]            # Long's stop-sale chart (OTA, .xlsx) to the partners, only when it changed
@@ -2739,6 +2740,24 @@ def _replaces(args):
     return [_review_n(x) for x in re.split(r"[,\s]+", getattr(args, "replaces", "") or "") if x.strip()]
 
 
+def draft_link(mail, st, n, out=print):
+    """dev, 2026-12-22: front office asks Sunny for an email, Emi drafts it and Sunny posts this link. Changes nothing."""
+    try:
+        n, r = st.review(n)
+    except KeyError as e:
+        raise Refused(str(e).strip("'\"")) from None
+    if not review.in_outlook(r):
+        raise Refused(f"#{n} waits on Telegram and is not in Outlook yet: no link")
+    try:
+        link = mail.draft_link(r["draft_id"])
+    except PermissionError as e:
+        raise Refused(str(e)) from None
+    if not link:
+        raise Refused(f"Outlook gave no link for #{n}")
+    out(f"#{n} to {', '.join(r.get('to') or [])}: {link}")
+    return link
+
+
 def still_in_drafts(mail, st, n, r):
     if review.in_outlook(r) and mail.get_draft(r["draft_id"]) is None:
         st.close_review(n, "gone", "no longer in Drafts: sent or deleted in Outlook")
@@ -5228,6 +5247,7 @@ def parser():
         s.add_argument("--row", default="")
         s.add_argument("--replaces", default="", help="older open draft(s) this one replaces, e.g. 12 or 12,14: moved to Deleted Items once this one is made")
     s = sub.add_parser("draft-attach"); s.add_argument("draft_id"); s.add_argument("file")
+    s = sub.add_parser("draft-link", help="the Outlook link of open draft #n (read only)"); s.add_argument("n")
     sub.add_parser("payments-due", help="TA deposits and balances: reminders to draft now, overdue, never confirmed")
     s = sub.add_parser("deposit-extension", help="agency asks to move its deposit deadline: the new deadline and COD")
     s.add_argument("--asked", required=True, help="when the request email came, DD/MM/YYYY HH:MM Vietnam time")
@@ -5388,7 +5408,7 @@ def parser():
 
 
 # These only read, and some take half a minute: they don't wait for the state lock or hold it up.
-READ_ONLY = ("show", "mail-find", "inbox-new", "status", "ota-audit", "day-check", "sheet-find", "zalo-notes", "change-replay", "quote", "availability", "payments-due",
+READ_ONLY = ("show", "draft-link", "mail-find", "inbox-new", "status", "ota-audit", "day-check", "sheet-find", "zalo-notes", "change-replay", "quote", "availability", "payments-due",
              "confirmations-due", "build-stuck", "deposit-extension", "pegas-booking")  # pickup keeps its outcome (19/11): not read-only
 
 
@@ -5574,6 +5594,8 @@ def main(argv=None):
             run_invoice_data(config.sheet(), args.booking_ref)
         elif c == "invoice-make":
             run_invoice_make(config.sheet(), args.booking_ref, check=args.check)
+        elif c == "draft-link":
+            draft_link(config.mail(), st, args.n)
         elif c == "draft-attach":
             draft_attach(config.mail(), st, args.draft_id, args.file)
             st.save()
