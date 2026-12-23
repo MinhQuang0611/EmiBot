@@ -34,13 +34,17 @@ KIND_LABEL = {
     "pickup": "Trả lời đón sân bay", "booking_status": "Trả lời khách: đã nhận booking",
     "cancellation": "Xác nhận huỷ booking", "thanks": "Thư cảm ơn", "invoice": "Gửi invoice proforma",
     "stop_sale_decline": "Từ chối booking: đã stop sale",
+    "arrival_note": "Ghi nhận giờ đến", "name_change": "Ghi nhận đổi tên khách", "reconfirm": "Xác nhận lại booking",
+    "vat_request": "Nhờ kế toán xuất hoá đơn VAT",
 }
 # The headline of a draft Emi sent itself (forward-slip; Karen's auto-send list, 19/11)
 SENT_LABEL = {"forward": "Đã chuyển kế toán", "deposit_reminder": "Đã gửi nhắc đặt cọc",
               "balance_reminder": "Đã gửi nhắc thanh toán", "ota_note": "Đã gửi ghi nhận cho lễ tân",
               "pickup": "Đã gửi trả lời đón sân bay", "booking_status": "Đã trả lời khách: đã nhận booking",
               "cancellation": "Đã gửi xác nhận huỷ", "stop_sales": "Đã gửi stop sale cho đối tác",
-              "thanks": "Đã gửi thư cảm ơn"}
+              "thanks": "Đã gửi thư cảm ơn", "arrival_note": "Đã gửi ghi nhận giờ đến",
+              "name_change": "Đã gửi ghi nhận đổi tên", "reconfirm": "Đã gửi xác nhận lại booking",
+              "vat_request": "Đã nhờ kế toán xuất VAT"}
 PREVIEW = 2800  # characters of the draft shown in the notice; review-info shows all of it
 
 

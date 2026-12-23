@@ -42,8 +42,15 @@ FRONT_OFFICE = "haya@haya-hotels.com"
 # dev, 2026-11-21: Long's stop-sale chart to the partners (Karen's list item 2), Bcc to stop_sales.RECIPIENTS only.
 # dev, 2026-11-22 (reply to Trip.com Lodging Support on the stop-sale thread, "Thank you for your email. We look
 # forward to welcoming your guests."): "Email đơn giản cảm ơn Khách thì ko cần phải duyệt. Được auto gửi" (thanks).
+# dev, 2026-12-23, Google Doc "HAYA PALMA - Emails to send automatically" (approved, added to the list): the guest's
+# arrival time noted (arrival_note), the VAT invoice asked of the company accountant (vat_request, a forward), a guest
+# name change noted (name_change), a booking re-confirmed with its group code (reconfirm). The doc's OTA note,
+# thank-you and free-cancellation items were already here (ota_note, thanks, cancellation).
 AUTO_KINDS = ("deposit_reminder", "balance_reminder", "ota_note", "pickup", "booking_status", "cancellation",
-              "stop_sales", "thanks")
+              "stop_sales", "thanks", "arrival_note", "name_change", "reconfirm", "vat_request")
+# Who a vat_request goes to: the accountant (department-forwards.md, red invoice requests) or the company's accounting
+# Gmail (VAT chasers). One of them alone.
+VAT_ADDRESSES = ("accountant@palmahotel.vn", "ctyphuongnguyenpq.kt@gmail.com")
 # A thanks reply is a short courtesy and nothing else (email-templates.md 9): no figure, date or booking number, no
 # question, no promise. Anything more is a --kind reply a person reads.
 # Widened (Karen, 2026-12-08, written then only in the host's AGENTS.md; code matched dev 2026-12-10): "simple thanks,
@@ -166,6 +173,10 @@ def auto_send_refusal(kind, to, cc, bcc, text):
     if kind == "ota_note":
         if to != [FRONT_OFFICE] or cc:
             return f"an OTA note goes to {FRONT_OFFICE} alone"
+        return ""
+    if kind == "vat_request":
+        if len(to) != 1 or to[0] not in VAT_ADDRESSES or cc:
+            return f"a VAT invoice request goes to one of {', '.join(VAT_ADDRESSES)} alone"
         return ""
     if not to:
         return "it has no recipient"

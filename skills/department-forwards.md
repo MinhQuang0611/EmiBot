@@ -44,6 +44,9 @@ A guest's or agency's email that front office forwarded in still gets its reply 
 ## VAT invoice chasers — `ctyphuongnguyenpq.kt@gmail.com`
 An agency chasing a VAT (red) invoice that was already requested: forward to ctyphuongnguyenpq.kt@gmail.com (Tracy's audit, 29/10), note on top with group code, company, MST and what they're chasing. This is the company's accounting address, not Karen's personal Gmail.
 
+## VAT invoice requests are sent at once — `--kind vat_request` (dev, 2026-12-23, auto-send doc)
+A guest or agency asking for a VAT invoice (first request → accountant@palmahotel.vn; a chaser → ctyphuongnguyenpq.kt@gmail.com): `draft-forward <id> <address> <note> --kind vat_request --ref <ref>`. Sent by me at once when `vat_request` is in `EMI_AUTO_SEND`. The note, in Vietnamese labels: `Mã đoàn: #<code>` (or "chưa có mã đoàn"), agency / guest, `Yêu cầu: xuất hoá đơn VAT …`, company name, `MST: <tax code>`, address, invoice email, as the sender gave them. Refused: an OTA booking (its invoice is the OTA's), no MST in the note (ask the sender with `--kind reply` instead), another address, a cc, a group code that isn't the booking's. A CHECK line keeps it a draft.
+
 ## Palma — `booking@palmahotel.vn`
 Every Palma Resort email that lands in sales@: `draft-forward <id> booking@palmahotel.vn <note> --kind forward`, once. No HAYA row, no reply to the sender. accountant@palmahotel.vn writing about a HAYA payment is not a Palma item.
 

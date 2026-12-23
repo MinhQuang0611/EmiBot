@@ -555,6 +555,10 @@ Reservations Team
 HAYA Hotel Phu Quoc, Trademark Collection by Wyndham
 sales@haya-hotels.com
 ```
+**Sent at once (dev, 2026-12-23, auto-send doc), when the email only tells the arrival time or new guest names:**
+- **`--kind arrival_note --ref <ref>`**: the CHANGE (or NEW) row with `arrival_time` first; the reply is greeting · `Thank you for your message.` · the "Arrival time told" line below with the row's time · the check-in line when it applies · sign-off. No pick-up (section 7, `--kind pickup`), no price, no question, no "front office has been told". An arrival with another request (early check-in charge, room, food) is `--kind request` for a person.
+- **`--kind name_change --ref <ref>`**: the CHANGE row with the new names (what_changed names them) first. `Thank you for your email. We have noted the guest name change for booking <ref>. The guest(s) now: <names as on the row>.` / `Khách sạn đã ghi nhận thay đổi tên khách cho booking <ref>: <tên>.` No "confirm" / "xác nhận": the change confirmation with EZFOLIO's PDF still comes from job 2.
+
 Lines by point (keep only what applies):
 - **Arrival time told:** `We have noted your arrival at around [HH:MM] on [DD/MM/YYYY].` If that's after 14:00: `Check-in time is from 14:00, so your room will be ready for you on arrival.` Late at night: `Our hotel staff is available 24/7 to assist you with check-in.`
 - **Arrives before 14:00 / asks for early check-in** — also when they didn't ask but the thread shows an arrival or a flight landing before 14:00 (dev, 2026-10-30: #206, a guest landing at 07:20 who asked only for the address): `Our standard check-in time is 14:00. We will do our best to have your room ready earlier, subject to availability on the day. If it is not yet ready when you arrive, you are welcome to leave your luggage with us and enjoy the hotel facilities in the meantime.` Never "free of charge" (rule 8): an early check-in charge question → the bands in `hotel-info.md`, or Karen. Short form inside another answer: `Check-in is from 14:00; early check-in is subject to availability.` / `Nhận phòng từ 14:00; nhận phòng sớm tùy tình trạng phòng.` / Russian `Заезд с 14:00; ранний заезд по возможности.`
@@ -736,9 +740,10 @@ Sources: Agoda 2058164209 (19/10), Klook KOK (16/10), Tushar Malik (25/10).
 - Asking for the flight here is fine: they asked for the transfer.
 - **`--kind pickup --ref <the ref given to pickup>` (Karen, 2026-11-19, auto-send list).** `draft-reply` refuses it before `pickup <ref>` has run. With `pickup` in `EMI_AUTO_SEND` the reply goes out at once when `pickup` said FREE or PAID and the text matches: the paid form names 200,000 VND, the free form doesn't. CHECK, TA, a CHECK line or a mismatch → a normal draft with the reason on Telegram.
 
-## 8. Reconfirmation / hotel confirmation number (HCN) request — bedbanks, OTAs, B2B desks (`--kind reply`)
+## 8. Reconfirmation / hotel confirmation number (HCN) request — bedbanks, OTAs, B2B desks (`--kind reconfirm`, sent at once; dev 2026-12-23)
 Sources: RezLive (15/10), BiziTrip (19/10), TBO 22541062 (26/10), Within Earth (25/10), Arbitrip (27/10).
 Only when the booking is in EZFOLIO (the row has its group code / confirmation number). Not there yet → no draft; report "chờ EZFOLIO". Never "we are checking and will revert".
+`--kind reconfirm --ref <ref>` is sent by me at once (auto-send doc, dev 2026-12-23) and refused unless the rows have the group code, the text names it, and the stay's dates are the sheet's (DD/MM/YYYY). No amount: the `Payment:` line says only who pays (prepaid by the agency / supplier). Anything else asked in the same email → `--kind reply` for a person.
 ```
 Dear [Rezlive Confirmations / TBO / BiziTrip Booking] Team,
 

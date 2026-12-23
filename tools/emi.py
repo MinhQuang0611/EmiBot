@@ -103,7 +103,7 @@ from types import SimpleNamespace
 from . import anex_recon, attachments, auto_reply, config, drive, stop_sales, telegram
 from .graph_mail import (ACCOUNTING, AUTO_KINDS, CHECK_LINE as CHECK_MARK, DO_NOT_SEND, NO_INVOICE, STOP_LINES,
                          SendBlocked, clean_subject, inbound_thanks_refusal, is_internal, share_links,
-                         thanks_refusal)
+                         thanks_refusal, VAT_ADDRESSES)
 from . import httpjson
 from . import quote as quoting
 from . import cancel_fee as cancelling
@@ -2247,7 +2247,7 @@ def booking_email(text):
 
 # Drafts that speak to a guest or an agency. They never go to our own staff, --internal or not.
 GUEST_KINDS = ("request", "inquiry", "confirmation", "cancellation", "deposit_reminder", "balance_reminder", "pickup",
-               "booking_status", "thanks", "invoice", "stop_sale_decline")
+               "booking_status", "thanks", "invoice", "stop_sale_decline", "arrival_note", "name_change", "reconfirm")
 REMINDERS = ("deposit_reminder", "balance_reminder")
 
 FORWARDED_IN = ("this email is from {sender}, our own staff, not the guest or agency: a reply would go back to "
@@ -2576,6 +2576,10 @@ def draft_reply(mail, st, args, tg=None, out=print, text=None, rows=None, make_i
         check_cancel_notice_first(st, rows(), args.ref)
     if args.kind == "thanks":
         check_thanks(text, getattr(args, "attach", None))
+    if args.kind in NOTE_CHECKS:
+        if rows is None:
+            raise Refused(f"a {args.kind} needs the intake sheet, which couldn't be read. No draft made.")
+        NOTE_CHECKS[args.kind](rows, args.ref, text)
     if args.kind == "stop_sale_decline":
         leak = check_stop_sale_decline(st, args.ref, text)
         if not getattr(args, "to", ""):
@@ -2654,7 +2658,7 @@ def auto_hold(st, args, text, rows=None):
             return "thư huỷ không có --ref: không đối chiếu được với intake sheet"
         if not now or any(r.get("action") != "CANCEL" for r in now):
             return f"{args.ref} chưa có dòng CANCEL trên intake sheet"
-    if args.kind == "booking_status" and rows is None:
+    if args.kind in ("booking_status", "vat_request") + tuple(NOTE_CHECKS) and rows is None:
         return "không đọc được intake sheet"
     if args.kind == "thanks" and thanks_refusal(text):
         return f"không phải thư cảm ơn đơn giản: {thanks_refusal(text)}"
@@ -2733,6 +2737,129 @@ def check_thanks(text, attach=None):
         raise Refused(f"{why}. --kind thanks is only a thank-you or acknowledgement of email-templates.md 9 (e.g. "
                       f"'Thank you for your email. We look forward to welcoming your guests.', 'We have received your "
                       f"email regarding booking <ref>, thank you.'). No draft made.")
+
+
+# dev, 2026-12-23, Google Doc "HAYA PALMA - Emails to send automatically" (approved): four more kinds Emi sends by
+# itself. Each says only what the intake sheet already holds, so each is checked against the booking's rows; anything
+# more (a price, a payment, a promise, a question) is --kind reply / request for a person.
+NOTE_MONEY = re.compile(r"\b\d{1,3}(?:[.,]\d{3})+\b|\bVND\b|\bUSD\b|\bđồng\b|\bprices?\b|\brates?\b|\btotal\b|"
+                        r"\bamount\b|deposit|\bcọc\b|\bbank|tài khoản|discount|giảm giá|\bfree\b|miễn phí|"
+                        r"complimentary|upgrade|nâng hạng|refund|hoàn tiền|\bwaive|скидк|бесплат|\bцен[аыу]\b|"
+                        r"оплат|\?", re.I)
+NOTE_OTHER = re.compile(r"cancel|\bhu[ỷỹ]\b|\bhủy\b|invoice|hoá đơn|hóa đơn|отмен|сч[её]т", re.I)
+# The front desk is told by Sunny, never by the reply (AGENTS.md, Front-office work, dev 17/12)
+FRONT_DESK_CLAIM = re.compile(r"front[- ]?office|front desk|reception|lễ tân|служб\w* при[её]м", re.I)
+TRANSFER_WORD = re.compile(r"pick[- ]?up|transfer|xe đón|đưa đón|трансфер", re.I)
+CONFIRM_WORD = re.compile(r"confirm|xác nhận|подтвер", re.I)
+HHMM = re.compile(r"\b(\d{1,2})\s*[:hH.]\s*(\d{2})\b")
+DMY = re.compile(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?\b")
+TAX_CODE = re.compile(r"\b\d{10}(?:-\d{3})?\b")
+TAX_LABEL = re.compile(r"\bMST\b|mã số thuế|tax code|tax id|\bVAT\b", re.I)
+
+
+def _live_booking(rows, ref, kind):
+    if not ref:
+        raise Refused(f"a {kind} needs --ref: the booking_ref on the intake sheet")
+    now = booking_state(rows(), ref) if rows is not None else []
+    if not now:
+        raise Refused(f"{ref} is not on the intake sheet: a {kind} only repeats what the sheet holds. Write the row "
+                      f"first (sheet-append), or --kind reply / request for a person. No draft made.")
+    if all(r.get("action") == "CANCEL" for r in now):
+        raise Refused(f"{ref} is cancelled on the sheet: not a {kind}. No draft made.")
+    return now
+
+
+def _bad_words(text, *patterns):
+    return sorted({m.group(0).lower() for p in patterns for m in p.finditer(text)})
+
+
+def _times(text):
+    return {(int(h), int(m)) for h, m in HHMM.findall(text or "") if int(h) < 24 and int(m) < 60}
+
+
+def _day_months(text):
+    return {(int(d), int(m)) for d, m, _ in DMY.findall(text or "") if 0 < int(d) <= 31 and 0 < int(m) <= 12}
+
+
+def check_arrival_note(rows, ref, text):
+    """arrival_note: 'we have noted your arrival at around HH:MM on DD/MM/YYYY' (email-templates.md 5, Arrival time
+    told), once the time is on the booking's row (arrival_time). The time in the reply is the row's."""
+    now = _live_booking(rows, ref, "arrival_note")
+    on_row = set().union(*(_times(r.get("arrival_time")) for r in now))
+    if not on_row:
+        raise Refused(f"{ref}'s current rows have no arrival_time: write the CHANGE row with the arrival time first "
+                      f"(booking-intake.md). No draft made.")
+    if not on_row & _times(text):
+        raise Refused(f"the reply's arrival time is not the row's ({', '.join(f'{h:02d}:{m:02d}' for h, m in sorted(on_row))})"
+                      f": the note repeats what is on the sheet. No draft made.")
+    bad = _bad_words(text, NOTE_MONEY, NOTE_OTHER, FRONT_DESK_CLAIM, TRANSFER_WORD)
+    if bad:
+        raise Refused(f"an arrival_note only notes the arrival time and the check-in line ({', '.join(bad)}): a "
+                      f"pick-up is --kind pickup, anything else --kind request for a person. No draft made.")
+
+
+def check_name_change(rows, ref, text):
+    """name_change: 'we have noted the guest name change for booking <ref>: <names>', once the CHANGE row with the
+    new names is on the sheet. Every name on the row is in the note. No 'confirmed': the change confirmation with
+    EZFOLIO's PDF still comes from job 2 (AGENTS.md rule 2)."""
+    now = _live_booking(rows, ref, "name_change")
+    if any(r.get("action") != "CHANGE" for r in now) or not any(
+            re.search(r"name|tên|guest|имя|фамили", str(r.get("what_changed") or ""), re.I) for r in now):
+        raise Refused(f"{ref}'s latest rows are not a CHANGE whose what_changed names the guest names: write that "
+                      f"CHANGE row first. No draft made.")
+    names = payments._names(now)
+    said = set(re.findall(r"[a-z]+", payments._plain(text)))
+    missing = sorted(names - said)
+    if not names or missing:
+        raise Refused(f"the note must give the guest names as on the row ({now[0].get('guest_names')}); missing: "
+                      f"{', '.join(missing) or 'no names on the row'}. No draft made.")
+    bad = _bad_words(text, NOTE_MONEY, NOTE_OTHER, FRONT_DESK_CLAIM, CONFIRM_WORD)
+    if bad:
+        raise Refused(f"a name_change note only says the new names are noted ({', '.join(bad)}): the change "
+                      f"confirmation comes with EZFOLIO's PDF (draft-confirmation). No draft made.")
+
+
+def check_reconfirm(rows, ref, text):
+    """reconfirm: a booking re-confirmed with its EZFOLIO group code (email-templates.md 8), only once it is built
+    (group code on the rows). The group code and the stay's dates in the reply are the row's; no amount."""
+    now = _live_booking(rows, ref, "reconfirm")
+    every = [r for r in rows() if _parts(ref) & _parts(r.get("booking_ref"))]
+    codes = set().union(*(_group_codes(r, ("ezfolio_group_code", "Group code")) for r in now + every))
+    if not codes:
+        raise Refused(f"{ref} has no EZFOLIO group code yet: no reconfirmation before it is built (email-templates.md "
+                      f"8, 'chờ EZFOLIO'). No draft made.")
+    if not any(re.search(rf"(?<!\d){re.escape(c.lstrip('#'))}(?!\d)", text) for c in codes):
+        raise Refused(f"the reconfirmation names the group code ({', '.join(sorted(codes))}). No draft made.")
+    stay = _day_months(" ".join(str(now[0].get(k) or "") for k in ("arrival", "departure")))
+    if len(stay) < 2 or not stay <= _day_months(text):
+        raise Refused(f"the reconfirmation gives the stay as on the sheet ({now[0].get('arrival')} – "
+                      f"{now[0].get('departure')}, DD/MM/YYYY). No draft made.")
+    bad = _bad_words(text, NOTE_MONEY, FRONT_DESK_CLAIM)
+    if bad:
+        raise Refused(f"a reconfirmation carries no amount, payment ask or promise ({', '.join(bad)}): that is "
+                      f"--kind reply for a person. No draft made.")
+
+
+def check_vat_request(rows, ref, to, text):
+    """vat_request (a forward): the guest's or agency's VAT invoice asked of the company accountant, with the
+    company's tax code and the booking's group code in the note (department-forwards.md). An OTA's prepaid booking is
+    invoiced by the OTA."""
+    now = _live_booking(rows, ref, "vat_request")
+    if (now[0].get("channel_type") or "").strip() == "OTA":
+        raise Refused(f"{ref} is an OTA booking: its VAT invoice is the OTA's, not ours. No forward made.")
+    lower = [a.lower() for a in to or []]
+    if len(lower) != 1 or lower[0] not in VAT_ADDRESSES:
+        raise Refused(f"a vat_request goes to one of {', '.join(VAT_ADDRESSES)} alone. No forward made.")
+    if not (TAX_LABEL.search(text) and TAX_CODE.search(text)):
+        raise Refused("the note gives the company's tax code (MST, 10 or 13 digits) as the sender wrote it: no tax "
+                      "code in the email → ask the sender (--kind reply), not accounting. No forward made.")
+    codes = set().union(*(_group_codes(r, ("ezfolio_group_code", "Group code")) for r in now))
+    if codes and not any(c.lstrip("#") in text for c in codes):
+        raise Refused(f"the note's first line is the group code (#{', #'.join(sorted(c.lstrip('#') for c in codes))})"
+                      f". No forward made.")
+
+
+NOTE_CHECKS = {"arrival_note": check_arrival_note, "name_change": check_name_change, "reconfirm": check_reconfirm}
 
 
 def close_confirmations_of_cancelled(mail, st, tg, rows, ref, n, out=print):
@@ -2878,9 +3005,15 @@ def draft_forward(mail, st, args, tg=None, out=print, rows=None):
         if rows is None:
             raise Refused("a cancel_notice needs the intake sheet, which couldn't be read")
         check_cancel_notice(rows(), args.ref, to, text)
+    elif args.kind == "vat_request":
+        if rows is None:
+            raise Refused("a vat_request needs the intake sheet, which couldn't be read. No forward made.")
+        rows = functools.lru_cache(maxsize=None)(rows)
+        check_vat_request(rows, args.ref, to, text)
     elif ACCOUNTING in {a.lower() for a in to}:
         out("NOTE: a payment slip goes with forward-slip, not draft-forward (department-forwards.md)")
-    if telegram_first(tg):
+    auto = args.kind in auto_send_kinds()
+    if telegram_first(tg) and not auto:
         n = review.propose(mail, st, tg, pending_store(), how="forward", source=args.message_id, kind=args.kind,
                            ref=args.ref, row=int(args.row or 0), text=text, to=to)
         st.record_draft(review.PENDING + n, args.ref or "", int(args.row or 0), args.kind)
@@ -2890,7 +3023,9 @@ def draft_forward(mail, st, args, tg=None, out=print, rows=None):
     d = mail.forward_draft_with_text(args.message_id, to, text)
     _record(st, d, args)
     n = review.opened(mail, st, tg, d["id"], how="forward", source=args.message_id, kind=args.kind, ref=args.ref,
-                      row=int(args.row or 0), text=text, to=to)
+                      row=int(args.row or 0), text=text, to=to, notice=not auto)
+    if auto:
+        return auto_send(mail, st, tg, n, d, args, text, out=out, rows=rows)
     out(f"forward draft #{n} saved in Drafts: {d['id']} (to {', '.join(to)})")
     return d
 
