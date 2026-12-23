@@ -170,7 +170,8 @@ class ConfirmationCacheTest(unittest.TestCase):
             self.assertEqual(json.load(f)["30487"]["id"], "conf")
         mail = CountingMail()
         out = emi.run_payments_due(mail, Sheet(), st, out=lambda *_: None, now=self.NOW, work_dir=work)
-        self.assertEqual(mail.calls, 1)  # only the slips search of the reminder about to go
+        # the slips search of the reminder about to go + Sent Items for our own "payment received" (32162, 23/12)
+        self.assertEqual(mail.calls, 2)
         self.assertEqual([i["ref"] for i in out["remind"]], ["2793131"])
 
 

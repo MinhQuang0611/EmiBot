@@ -164,3 +164,47 @@ class SlipRowsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PaidInOurMailTest(unittest.TestCase):
+    """INTERLUX 32162: card charged 17/12 22:10, sales@ said so at 23:16, no row got Payment 1 → listed OVERDUE."""
+    ROWS = [row(3602, company="INTERLUX Travel", booking_ref="INTERLUX-02-06MAR2027", ezfolio_group_code="32162",
+                arrival="02/03/2027", departure="06/03/2027", total_vnd="65400000", **{"Remaining amount": ""})]
+
+    class Mail(FakeMail):
+        def __init__(self, said):
+            super().__init__(sent_at="2026-12-15T09:00:00Z", code="32162")
+            self.said = said
+
+        def search(self, text, top=10):
+            hits = super().search(text, top)
+            if text == self.code:
+                hits.append({"id": "ours", "from": {"emailAddress": {"address": MAILBOX}},
+                             "sentDateTime": "2026-12-17T16:16:00Z", "hasAttachments": True})
+            return hits
+
+        def get_message_bodies(self, message_id):
+            full = super().get_message_bodies(message_id)
+            if message_id == "ours":
+                full["body"] = {"content": f"Group code: #32162<br>{self.said}<br>From: Inna<br>please charge"}
+            return full
+
+    NOW = datetime(2026, 12, 23, 9, 0, tzinfo=VN)
+
+    def test_our_charge_mail_is_paid_not_overdue(self):
+        st = State(tempfile.mktemp(suffix="-st.json"))
+        st.record_draft("d1", "INTERLUX-02-06MAR2027", 3602, "deposit_reminder")
+        mail = self.Mail("We have received the card authorization and successfully completed the charge.")
+        r = due(self.ROWS, mail, self.NOW, st=st)
+        self.assertEqual((r["overdue"], r["remind"], len(r["paid_no_row"])), ([], [], 1))
+        self.assertIn("PAID IN OUR OWN MAIL, NO ROW", payments.render(r, self.NOW))
+
+    def test_vietnamese_and_no_reminder_either(self):
+        r = due(self.ROWS, self.Mail("Khách sạn đã nhận được thanh toán cọc của quý công ty."), self.NOW)
+        self.assertEqual((r["remind"], len(r["paid_no_row"])), ([], 1))
+
+    def test_the_agency_asking_us_to_charge_is_not_paid(self):
+        st = State(tempfile.mktemp(suffix="-st.json"))
+        st.record_draft("d1", "INTERLUX-02-06MAR2027", 3602, "deposit_reminder")
+        r = due(self.ROWS, self.Mail("Thank you for resending the card authorisation."), self.NOW, st=st)
+        self.assertEqual((len(r["overdue"]), r["paid_no_row"]), (1, []))

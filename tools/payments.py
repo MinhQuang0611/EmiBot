@@ -232,6 +232,29 @@ def slips_since(mail, code, mailbox, sent):
 # Odeon's settlement comes from vietnampayment@odeontours.com as a table in the body, no file (18/12, 311,330,000)
 PAYMENT_DESK = re.compile(r"^(?:[a-z]*payments?|[a-z]*accounts?)@", re.I)
 
+# INTERLUX 32162 (17/12): the agency's card authorisation got a CHANGE row "charge pending"; front office swiped the card
+# at 22:10 and a person sent "We have received the card authorization and successfully completed the charge" + the
+# terminal receipt at 23:16 from sales@. Emi reads only the inbox, so no row got Payment 1 and job 3 listed the booking
+# OVERDUE (dev, 23/12). What sales@ itself says it received or charged counts before any reminder.
+OUR_PAID = re.compile(
+    r"successfully (?:completed|processed) the (?:charge|payment)|completed the charge|terminal receipt"
+    r"|(?:have|has) (?:successfully )?(?:received|charged) (?:your|the) (?:full |deposit |balance )?"
+    r"(?:payment|deposit|balance|transfer|amount)|payment (?:has been|was) (?:received|charged)"
+    r"|đã (?:nhận được|nhận|quẹt thẻ|thu) (?:đủ )?(?:khoản )?(?:thanh toán|tiền|cọc|tiền cọc)|quẹt thẻ thành công"
+    r"|получили (?:вашу )?оплату|оплата получена", re.I)
+
+
+def paid_in_our_mail(mail, code, mailbox, since):
+    """[{id, sent_at}] of mail sales@ sent after `since` naming the group code and saying the money is in."""
+    hits = []
+    for m in search_ours(mail, code):
+        if _addr(m) != mailbox.lower() or _when(_sent_time(m)) <= since:
+            continue
+        text = _text(mail.get_message_bodies(m["id"]))
+        if code in text and OUR_PAID.search(text.split("From:")[0]):  # our own words, not the quoted thread
+            hits.append({"id": m["id"], "sent_at": _when(_sent_time(m))})
+    return hits
+
 
 BACKFILL = "EXISTING BOOKING"
 # The OTAs and B2B sites of the channel rule (MEMORY, 2026-10-09): paid by their own terms, never chased. The 05/11
@@ -308,7 +331,7 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
     filled (Karen 23/12: a short-notice booking is chased at its full-payment deadline). paid_unsent: a reminder in Drafts for a booking paid since. backfill: a
     TA booking known only from the EZFOLIO backfill, not chased (no payment record on the sheet). cache: the
     confirmations already found (find_confirmation)."""
-    out = {"remind": [], "slip": [], "no_confirmation": [], "overdue": [], "short_notice": [], "paid_unsent": [],
+    out = {"remind": [], "slip": [], "no_confirmation": [], "overdue": [], "short_notice": [], "paid_unsent": [], "paid_no_row": [],
            "backfill": []}
     soon = now + lookahead(now)
     # A CHANGE written with the group code as its ref (06–07/11, before sheet-append rewrote it) split a booking in
@@ -404,7 +427,7 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
                 continue
             item.update(which="deposit", full=True, amount=total - paid, passed=now > deadline, sent=sent,
                         deadline=f"{deadline:%H:%M} on {deadline:%d/%m/%Y}, Vietnam time (UTC+7)")
-            _place(st, mail, item, code, mailbox, out)
+            _place(st, mail, item, code, mailbox, out, cache, now)
             continue
         if which == "deposit":
             deadline = fixed or sent["sent_at"] + timedelta(hours=DEPOSIT_HOURS)
@@ -418,14 +441,19 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
             words = f"before {balance_day:%d/%m/%Y}"
             amount = total - paid
         item.update(which=which, amount=amount, deadline=words, passed=passed, sent=sent)
-        _place(st, mail, item, code, mailbox, out)
+        _place(st, mail, item, code, mailbox, out, cache, now)
     for bucket in out.values():
         bucket.sort(key=lambda i: i["arrival"])
     return out
 
 
-def _place(st, mail, item, code, mailbox, out):
-    """A reminder due now: overdue when its one reminder already went, read first when a slip may be in, else remind."""
+def _place(st, mail, item, code, mailbox, out, cache=None, now=None):
+    """A reminder due now: overdue when its one reminder already went, read first when a slip may be in, else remind.
+    Before either: sales@'s own mail saying the money is in (INTERLUX 32162) → paid_no_row, the row is what's missing."""
+    ours = _ours_paid(st, mail, item, code, mailbox, cache, now)
+    if ours:
+        out["paid_no_row"].append(dict(item, ours=ours))
+        return
     if st.reminder_drafted(item["ref"], item["which"]):
         if item["passed"]:
             out["overdue"].append(item)
@@ -433,6 +461,23 @@ def _place(st, mail, item, code, mailbox, out):
     sent = item["sent"]
     sent["slips"] = slips_since(mail, code, mailbox, sent["sent_at"])  # only for a reminder about to go
     out["slip" if sent["slips"] else "remind"].append(item)
+
+
+OWN_MAIL_EVERY = timedelta(hours=6)
+
+
+def _ours_paid(st, mail, item, code, mailbox, cache, now):
+    """paid_in_our_mail, always before a reminder goes; for an overdue booking (its reminder went) at most every 6 h,
+    the answer kept in the cache (payments-due must stay under the shell call's 30 s, 21/11)."""
+    key = f"ours-paid:{code}"
+    seen = (cache or {}).get(key)
+    overdue = st.reminder_drafted(item["ref"], item["which"])
+    if overdue and seen and now and (seen["hits"] or now - _when(seen["at"]) < OWN_MAIL_EVERY):
+        return [dict(h, sent_at=_when(h["sent_at"])) for h in seen["hits"]]
+    hits = paid_in_our_mail(mail, code, mailbox, item["sent"]["sent_at"])
+    if cache is not None and now:
+        cache[key] = {"at": now.isoformat(), "hits": [dict(h, sent_at=h["sent_at"].isoformat()) for h in hits]}
+    return hits
 
 
 def _odeon_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arrival, cache, out):
@@ -450,7 +495,7 @@ def _odeon_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arri
         return
     item.update(which="balance", odeon=True, amount=total - paid, deadline=f"before {due_day:%d/%m/%Y}",
                 passed=now.date() > due_day, sent=sent)
-    _place(st, mail, item, code, mailbox, out)
+    _place(st, mail, item, code, mailbox, out, cache, now)
 
 
 def _flag_paid(st, mail, item, which, out):
@@ -706,7 +751,7 @@ def _safe(ref):
 def render(result, now):
     r = result
     out = [f"PAYMENTS {now:%d/%m/%Y %H:%M}: {len(r['remind'])} reminder(s) to draft, {len(r['slip'])} to read first, "
-           f"{len(r['overdue'])} overdue after their reminder"]
+           f"{len(r['overdue'])} overdue after their reminder, {len(r['paid_no_row'])} paid in our own mail with no row"]
     for label, bucket in (("REMIND", r["remind"]), ("READ FIRST", r["slip"])):
         for i in bucket:
             s = i["sent"]
@@ -729,6 +774,12 @@ def render(result, now):
             out.append(f"  draft-reply {s['id']} emi-work/out/{_safe(i['ref'])}-{i['which']}.txt --to "
                        f"{','.join(s['to'])}{cc} --kind {kind} --ref \"{i['ref']}\" --row {i['row']} --subject-suffix "
                        f"\"- PAYMENT REMINDER #{i['group']}\" (Vietnamese thread: \"- NHẮC THANH TOÁN #{i['group']}\")")
+    for i in r["paid_no_row"]:
+        mails = ", ".join(f"show {m['id']} ({m['sent_at']:%H:%M %d/%m})" for m in i["ours"])
+        out.append(f"PAID IN OUR OWN MAIL, NO ROW | {i['company']} | ref {i['ref']} | row {i['row']} | group "
+                   f"#{i['group']} | {i['which']} {money(i['amount'])}: sales@ told the agency the payment is in "
+                   f"({mails}). Write the payment CHANGE row (Payment 1/2 = the amount that mail states, its date), "
+                   f"no reminder")
     for i in r["overdue"]:
         out.append(f"OVERDUE {i['which']} | {i['company']} | ref {i['ref']} | row {i['row']} | group #{i['group']} | "
                    f"amount due {money(i['amount'])} | deadline {i['deadline']}: reminder already drafted. Report to "
