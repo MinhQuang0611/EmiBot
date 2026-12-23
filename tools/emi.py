@@ -342,6 +342,47 @@ def check_vouchers_handled(message_id, outcome, load_rows, work_dir=None, out=pr
                       "(e.g. 'OV613LLPX_11_1 duplicate of row 1777'). Then run done again.")
 
 
+# Karen 23/12: Odeon's settlement of 18/12 19:08 (vietnampayment@odeontours.com, 311,330,000 VND, 15 lines, groups
+# 27813, 29981, 30971 …) went to accounting by forward-slip (#3584) and the email was closed with no CHANGE row, so the
+# sheet still showed every one of those bookings unpaid. A slip names group codes: each gets its payment row.
+SLIP_GROUP = re.compile(r"(?:HAYA[\s-]*|#|group(?: code)?[\s:#]*|mã đoàn[\s:#]*)(\d{5})\b", re.I)
+
+
+def slip_forwarded(st, message_id):
+    return any(r.get("source") == message_id and r.get("how") == "forward" and ACCOUNTING in (r.get("to") or [])
+               and r.get("kind") in ("forward", "slip") for r in st.data.get("reviews", {}).values())
+
+
+def check_slip_rows(st, message_id, outcome, load_text, load_rows, out=print):
+    """done refuses a payment email sent to accounting while a group code it names has no payment on the sheet
+    (Payment 1 / 2 holding money on a row with that code), unless the outcome names the code with what happened."""
+    if not slip_forwarded(st, message_id):
+        return
+    try:
+        codes = sorted(set(SLIP_GROUP.findall(load_text() or "")))
+    except Exception as e:  # noqa: BLE001
+        out(f"GAP: slip text not readable ({type(e).__name__}), its group codes not checked")
+        return
+    said = _squash(outcome)
+    codes = [c for c in codes if c not in said]
+    if not codes:
+        return
+    rows = load_rows()
+    if rows is None:
+        out("GAP: sheet not readable, the slip's group codes not checked against payment rows")
+        return
+    paid = {c for r in rows for c in (str(r.get("ezfolio_group_code") or "").strip().lstrip("#"),
+                                      str(r.get("Group code") or "").strip().lstrip("#"))
+            if c and (payments.paid_cell(r.get("Payment 1")) or payments.paid_cell(r.get("Payment 2")))}
+    missing = [c for c in codes if c not in paid]
+    if missing:
+        raise Refused("SLIP NOT ON THE SHEET: group(s) " + ", ".join("#" + c for c in missing) + " in this payment "
+                      "email have no payment row. One CHANGE row set per booking, the amount the slip gives for it "
+                      "in Payment 1 (or Payment 2), its date, Remaining amount (confirmation-replies.md, A slip "
+                      "arrives). A code that is not a booking of ours, or already paid another way, is named in the "
+                      "outcome with what happened. Then run done again.")
+
+
 # Dev, 2026-11-13: "TẤT CẢ CÁC EMAIL ĐỀU PHẢI CÓ REPLY HẾT NHÉ. Ghi noreply thì vẫn phải reply". done refuses an email
 # that has no draft of its own, unless the outcome says why there is none in one of the dev's four exceptions, or a
 # person at HAYA already answered it. The Trip.com notices of 10/11 were closed with "waits on Karen … no row written".
@@ -5445,6 +5486,8 @@ def main(argv=None):
             sent_dump(config.mail(), args.days, args.out)
         elif c == "done":
             check_vouchers_handled(args.message_id, " ".join(args.outcome), _rows_for_done)
+            check_slip_rows(st, args.message_id, " ".join(args.outcome),
+                            lambda: config.mail().get_message_text(args.message_id), _rows_for_done)
             check_email_answered(st, args.message_id, " ".join(args.outcome),
                                  lambda: config.mail().get_message_text(args.message_id),
                                  load_headers=lambda: config.mail().message_headers(args.message_id),

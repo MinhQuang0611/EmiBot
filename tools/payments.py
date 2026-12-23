@@ -67,6 +67,16 @@ def tripcom_net_fix(ref, before, changed):
     return bool(trip) and total_of(changed) < total_of(before) and _ebooking(changed) and not _ebooking(before)
 
 
+DATE_IN_CELL = re.compile(r"\d{1,2}/\d{1,2}/\d{2,4}")
+
+
+def paid_cell(value):
+    """Money in a Payment column, or 0. Odeon rows carry 'due 15/12/2026' there (OV613LLPX_11_1 row 1861, Odeon 716532
+    row 269): the digits of a date are no payment (they read as 15,122,026 paid, dev 2026-12-23)."""
+    s = str(value or "")
+    return 0 if DATE_IN_CELL.search(s) or re.search(r"[a-z]{3,}", s.lower().replace("vnd", "")) else operators._amount(s)
+
+
 def paid_of(hits, state):
     """What has been paid. The columns don't always say it on the latest rows (a CHANGE row with Payment 1 blank but
     Remaining halved, live row 1103), so: the most any one email's rows show as paid, or total − Remaining. Each
@@ -75,8 +85,7 @@ def paid_of(hits, state):
     by_email, batches = {}, {}
     for r in hits:
         key = (r.get("action"), r.get("received_at"))
-        by_email[key] = by_email.get(key, 0) + (operators._amount(r.get("Payment 1"))
-                                                + operators._amount(r.get("Payment 2")))
+        by_email[key] = by_email.get(key, 0) + (paid_cell(r.get("Payment 1")) + paid_cell(r.get("Payment 2")))
         batches.setdefault(key, []).append(r)
     for (action, _), batch in batches.items():
         if action == "CANCEL" or not all(str(r.get("Remaining amount") or "").strip() for r in batch):
@@ -215,8 +224,13 @@ def _first_confirmation(mail, code, mailbox, parts):
 
 def slips_since(mail, code, mailbox, sent):
     """Mail from outside with a file naming the group code, after the confirmation: maybe the payment."""
-    return [x["id"] for x in mail.search(code, top=SEARCH_TOP) if x.get("hasAttachments")
+    return [x["id"] for x in mail.search(code, top=SEARCH_TOP)
+            if (x.get("hasAttachments") or PAYMENT_DESK.search(_addr(x)))
             and not is_internal(_addr(x)) and _addr(x) != mailbox.lower() and _when(_sent_time(x)) > sent]
+
+
+# Odeon's settlement comes from vietnampayment@odeontours.com as a table in the body, no file (18/12, 311,330,000)
+PAYMENT_DESK = re.compile(r"^(?:[a-z]*payments?|[a-z]*accounts?)@", re.I)
 
 
 BACKFILL = "EXISTING BOOKING"
@@ -240,6 +254,35 @@ def ota_company(name):
     return any(f" {k} " in words for k in _OTA_KEYS)
 
 
+ODEON_DAYS = 10  # Odeon contract: 100% 10 days before check-in, the proforma's due date (tour-operators.md, step 5)
+
+
+def odeon(head):
+    """An Odeon booking, chased under its contract (Karen, 12/11: "100% before check-in"; built 23/12 after
+    30971 / 29981 / 27813 sat unpaid on the sheet with nothing chased)."""
+    return schema.canonical_company(head.get("company") or "") == "Odeon" or "odeon" in (head.get("company") or "").lower()
+
+
+# The one payment line of a short-notice confirmation (email-templates.md, Short notice), and the wording people
+# write: "please arrange full payment of VND 6,000,000 by 16:01 on 13/12/2026" (RATG 32039, 11/12),
+# "Thanh toán 100% = … VND trước 16:01 ngày 13/12/2026".
+FULL_LINE = re.compile(r"(?:full payment|100\s*%)[^\n<]{0,160}?(?:by|before|trước)\s+(\d{1,2}):(\d{2})\s+"
+                       r"(?:on|ngày)\s+(\d{2}/\d{2}/\d{4})", re.I)
+
+
+def full_payment_deadline(mail, sent, arrival):
+    """The full-payment deadline the confirmation gave, else the template's: 48 h after it was sent, or 14:00 on the
+    check-in day when that comes first."""
+    try:
+        text = re.sub(r"<[^>]+>", " ", _text(mail.get_message_bodies(sent["id"])))
+    except Exception:  # noqa: BLE001 — the rule's deadline is still known
+        text = ""
+    m = FULL_LINE.search(text)
+    if m and operators._date(m.group(3)):
+        return datetime.combine(operators._date(m.group(3)), time(int(m.group(1)), int(m.group(2))), tzinfo=VN)
+    return min(sent["sent_at"] + timedelta(hours=DEPOSIT_HOURS), datetime.combine(arrival, time(14), tzinfo=VN))
+
+
 def own_state(rows, ref, parts_of):
     """The booking as Emi's own rows leave it, without the EZFOLIO backfill. The backfill of 05/11 19:46 (RER004,
     256 rows, action EXISTING BOOKING) has no COD and no payment columns: written after a booking's own rows it
@@ -261,8 +304,8 @@ def own_state(rows, ref, parts_of):
 
 def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
     """Sorted by arrival. remind: reminders to draft now. slip: looks paid, read it first. no_confirmation: built, but
-    no mail with the group code. overdue: deadline passed and its one reminder already went. short_notice: booked
-    inside the 7 days, Karen sets the date. paid_unsent: a reminder in Drafts for a booking paid since. backfill: a
+    no mail with the group code. overdue: deadline passed and its one reminder already went. short_notice: no longer
+    filled (Karen 23/12: a short-notice booking is chased at its full-payment deadline). paid_unsent: a reminder in Drafts for a booking paid since. backfill: a
     TA booking known only from the EZFOLIO backfill, not chased (no payment record on the sheet). cache: the
     confirmations already found (find_confirmation)."""
     out = {"remind": [], "slip": [], "no_confirmation": [], "overdue": [], "short_notice": [], "paid_unsent": [],
@@ -296,8 +339,9 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
         head = state[0]
         ref = (head.get("booking_ref") or "").strip()
         arrival = operators._date(head.get("arrival"))
-        if head.get("channel_type") != "TA" or ota_company(head.get("company")) or operators.cancelled(state) \
-                or not arrival or arrival <= now.date():
+        is_odeon = odeon(head)
+        if (head.get("channel_type") != "TA" and not is_odeon) or ota_company(head.get("company")) \
+                or operators.cancelled(state) or not arrival or arrival <= now.date():
             continue
         if (head.get("status") or "").strip() == "Tentative":
             continue
@@ -316,18 +360,19 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
         cod = (head.get("COD") or "").strip()
         if cod.lower().startswith(("n/a", "paid in full")):
             continue
-        if cod.lower().startswith("full payment"):
-            out["short_notice"].append(item)
+        if is_odeon:
+            _odeon_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arrival, cache, out)
             continue
+        full = cod.lower().startswith("full payment")
         fixed = fixed_deadline(cod)
         half = (total + 1) // 2
-        if paid >= half:
+        if paid >= half and not full:
             _flag_paid(st, mail, item, "deposit", out)
         balance_day = balance_date(cod, arrival)
         balance_from = datetime.combine(balance_day - timedelta(days=1), time(9), tzinfo=VN)
         if soon >= balance_from:
             which = "balance"
-        elif paid < half:
+        elif paid < half or full:
             which = "deposit"
         else:
             continue
@@ -347,12 +392,19 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
             continue
         # dev, 2026-11-27 (Travel Concierge 2825005, 05/12, confirmed 27/11 14:05): booked 8-9 days ahead, the
         # 48-hour deposit deadline (29/11) fell after the balance date (28/11), and 58 minutes after the confirmation
-        # the balance reminder asked for 100% by 28/11. Such a booking is short notice, like one inside 7 days:
-        # no reminder by itself, Karen sets the date.
+        # the balance reminder asked for 100% by 28/11. Such a booking is short notice, like one inside 7 days: its
+        # confirmation asks the full amount by the deposit deadline, and that is what is chased (Karen 23/12).
         deposit_due = fixed or sent["sent_at"] + timedelta(hours=DEPOSIT_HOURS)
-        if paid < half and deposit_due.date() >= balance_day:
-            out["short_notice"].append(dict(item, why=f"deposit deadline {deposit_due:%H:%M %d/%m/%Y} is not before "
-                                                      f"the balance date {balance_day:%d/%m/%Y}"))
+        if full or (paid < half and deposit_due.date() >= balance_day):
+            # Karen 23/12 (RATG 32039, Tripmila 32214): a short-notice confirmation already gives one deadline for the
+            # full amount (email-templates.md, Short notice); "Karen sets the date" left them unchased. That deadline
+            # is chased like a deposit, at its 40-hour mark: the whole amount still open.
+            deadline = fixed or full_payment_deadline(mail, sent, arrival)
+            if soon < deadline - timedelta(hours=DEPOSIT_HOURS - REMIND_AT_HOURS):
+                continue
+            item.update(which="deposit", full=True, amount=total - paid, passed=now > deadline, sent=sent,
+                        deadline=f"{deadline:%H:%M} on {deadline:%d/%m/%Y}, Vietnam time (UTC+7)")
+            _place(st, mail, item, code, mailbox, out)
             continue
         if which == "deposit":
             deadline = fixed or sent["sent_at"] + timedelta(hours=DEPOSIT_HOURS)
@@ -366,15 +418,39 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
             words = f"before {balance_day:%d/%m/%Y}"
             amount = total - paid
         item.update(which=which, amount=amount, deadline=words, passed=passed, sent=sent)
-        if st.reminder_drafted(ref, which):
-            if passed:
-                out["overdue"].append(item)
-            continue
-        sent["slips"] = slips_since(mail, code, mailbox, sent["sent_at"])  # only for a reminder about to go
-        out["slip" if sent["slips"] else "remind"].append(item)
+        _place(st, mail, item, code, mailbox, out)
     for bucket in out.values():
         bucket.sort(key=lambda i: i["arrival"])
     return out
+
+
+def _place(st, mail, item, code, mailbox, out):
+    """A reminder due now: overdue when its one reminder already went, read first when a slip may be in, else remind."""
+    if st.reminder_drafted(item["ref"], item["which"]):
+        if item["passed"]:
+            out["overdue"].append(item)
+        return
+    sent = item["sent"]
+    sent["slips"] = slips_since(mail, code, mailbox, sent["sent_at"])  # only for a reminder about to go
+    out["slip" if sent["slips"] else "remind"].append(item)
+
+
+def _odeon_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arrival, cache, out):
+    """Odeon: 100% by the proforma's due date, 10 days before check-in; one balance reminder from 09:00 the day
+    before, to the confirmation's Odeon addresses (vietnamreservations@ + vietnamaccounts@)."""
+    due_day = arrival - timedelta(days=ODEON_DAYS)
+    if soon < datetime.combine(due_day - timedelta(days=1), time(9), tzinfo=VN):
+        return
+    if item["ref"] in st.data["confirmation_holds"]:
+        out["no_confirmation"].append(dict(item, why="confirmation held: job 2 and Karen settle it"))
+        return
+    sent = find_confirmation(mail, code, mailbox, mine, cache=cache, slips=False)
+    if sent is None:
+        out["no_confirmation"].append(item)
+        return
+    item.update(which="balance", odeon=True, amount=total - paid, deadline=f"before {due_day:%d/%m/%Y}",
+                passed=now.date() > due_day, sent=sent)
+    _place(st, mail, item, code, mailbox, out)
 
 
 def _flag_paid(st, mail, item, which, out):
@@ -635,6 +711,12 @@ def render(result, now):
         for i in bucket:
             s = i["sent"]
             late = " LATE: deadline already passed, the reminder never went" if i["passed"] else ""
+            if i.get("full"):
+                late += (" | FULL PAYMENT: the confirmation asked 100% by this deadline: the reminder asks the whole "
+                         "amount due (100%), email-templates.md 4a")
+            if i.get("odeon"):
+                late += (" | ODEON: 100% under the contract, due 10 days before check-in (proforma HAYA - "
+                         f"{i['group']}); English, no bank block change, email-templates.md 4a Odeon")
             kind = f"{i['which']}_reminder"
             out.append(f"{label} {i['which']} | {i['company']} | ref {i['ref']} | row {i['row']} | group #{i['group']} | "
                        f"total {money(i['total'])} | paid {money(i['paid'])} | amount due {money(i['amount'])} | "

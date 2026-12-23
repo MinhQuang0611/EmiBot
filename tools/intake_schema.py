@@ -575,6 +575,14 @@ def check_row(rec, room_codes=None, earlier_arrivals=None):
                       "COD: never blank — the payment deadline as text (booking-intake.md, COD): OTA 'N/A (OTA "
                       "prepaid)' / 'N/A (Booking.com – card guarantee)'; TA '48h after confirmation is received "
                       "(deposit 50%); balance by DD/MM/YYYY'; CANCEL 'N/A (cancelled)'")
+    elif ("COD" in rec and action in ("NEW", "CHANGE") and not built and "_row" not in rec
+          and re.search(r"arrival\s*<\s*7\s*days", g("COD"), re.I)
+          and _date(g("arrival"), "%d/%m/%Y") and _date(g("received_at"), "%d/%m/%Y %H:%M")
+          and (_date(g("arrival"), "%d/%m/%Y") - _date(g("received_at"), "%d/%m/%Y %H:%M")).days >= 8):
+        # Karen 23/12, RATG 32039: written 11/12 for a 22/12 arrival (11 days) as "Full payment … (arrival < 7 days)"
+        errors.append(f"COD: {g('COD')!r} but arrival {g('arrival')} is more than 7 days after received_at "
+                      f"{g('received_at')}: write the TA form '48h after confirmation is received (deposit 50%); "
+                      f"balance by DD/MM/YYYY' (booking-intake.md, COD)")
     elif "COD" in rec and g("channel_type") == "OTA" and g("COD") and not g("COD").lower().startswith("n/a"):
         warnings.append(f"COD: {g('COD')!r} on an OTA row — the live sheet writes 'N/A (<how the OTA pays>)'")
     # dev 30/10 (comparison with the live sheet): CANCEL rows carry the 8 items too, the charge in item 6,

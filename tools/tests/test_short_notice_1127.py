@@ -90,16 +90,20 @@ class PaymentsDueTest(unittest.TestCase):
                     total_vnd="10200000", **{"Remaining amount": "10200000"},
                     COD=f"48h after confirmation is received (deposit 50%); balance by {balance}")]
 
-    def test_deposit_deadline_after_balance_date_is_short_notice(self):
+    def test_deposit_deadline_after_balance_date_is_chased_in_full(self):
+        # Karen 23/12 (RATG 32039): no longer SHORT NOTICE for Karen. The confirmation asked 100% by the deposit
+        # deadline, 29/11 14:05: nothing at 15:00 on 27/11, the full-amount reminder at its 40-hour mark.
         st = State(tempfile.mktemp(suffix="-state.json"))
-        r = payments.due(self.rows("05/12/2026", "28/11/2026"), emi.booking_state, emi._parts,
-                         FakeMail(sent_at="2026-11-27T07:05:00Z", code="31579"), st, MAILBOX,
+        mail = FakeMail(sent_at="2026-11-27T07:05:00Z", code="31579")
+        r = payments.due(self.rows("05/12/2026", "28/11/2026"), emi.booking_state, emi._parts, mail, st, MAILBOX,
                          datetime(2026, 11, 27, 15, 0, tzinfo=VN))
-        self.assertEqual(r["remind"], [])
-        self.assertEqual([i["ref"] for i in r["short_notice"]], ["2825005"])
-        text = payments.render(r, datetime(2026, 11, 27, 15, 0, tzinfo=VN))
-        self.assertIn("deposit deadline 14:05 29/11/2026 is not before the balance date 28/11/2026", text)
-        self.assertIn("Karen sets the deadline, no reminder", text)
+        self.assertEqual((r["remind"], r["short_notice"]), ([], []))
+        r = payments.due(self.rows("05/12/2026", "28/11/2026"), emi.booking_state, emi._parts, mail, st, MAILBOX,
+                         datetime(2026, 11, 29, 7, 0, tzinfo=VN))
+        i = r["remind"][0]
+        self.assertEqual((i["which"], i["full"], i["amount"]), ("deposit", True, 10200000))
+        self.assertEqual(i["deadline"], "14:05 on 29/11/2026, Vietnam time (UTC+7)")
+        self.assertIn("FULL PAYMENT", payments.render(r, datetime(2026, 11, 29, 7, 0, tzinfo=VN)))
 
     def test_ten_days_ahead_is_chased_as_before(self):
         st = State(tempfile.mktemp(suffix="-state.json"))

@@ -150,10 +150,10 @@ class DepositTest(unittest.TestCase):
             r = due([row(5, **kw)], FakeMail(), now=now)
             self.assertEqual(r["remind"] + r["no_confirmation"], [], kw)
 
-    def test_short_notice_goes_to_karen(self):
-        r = due([row(5, arrival="08/11/2026", COD="Full payment before arrival 08/11/2026 (arrival < 7 days)")], FakeMail())
-        self.assertEqual(len(r["short_notice"]), 1)
-        self.assertEqual(r["remind"], [])
+    def test_short_notice_is_chased_at_its_full_payment_deadline(self):  # Karen 23/12, RATG 32039
+        rows = [row(5, arrival="08/11/2026", COD="Full payment before arrival 08/11/2026 (arrival < 7 days)")]
+        r = due(rows, FakeMail(), now=datetime(2026, 11, 3, 21, 30, tzinfo=VN))  # deadline 04/11 10:00, mark 02:00
+        self.assertEqual((r["short_notice"], [i["amount"] for i in r["remind"]]), ([], [18000000]))
 
 
 class BalanceTest(unittest.TestCase):
