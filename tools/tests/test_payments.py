@@ -706,3 +706,25 @@ class EveryoneOwingTest(unittest.TestCase):
             r = due([row(9, arrival="29/12/2026", departure="31/12/2026", company_email="x@y.example", **kw)],
                     SentMail(), now=now)
             self.assertEqual(sum(len(b) for b in r.values()), 0, kw)
+
+
+class FreshTextTest(unittest.TestCase):
+    """26/12: job 3's follow-ups to Victoria DMC / Asian Classic reused the first reminder's text files of 09/11."""
+
+    def test_old_reminder_text_is_refused(self):
+        import os
+        import time
+        from types import SimpleNamespace
+        path = tempfile.mktemp(suffix=".txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("Dear Sir,")
+        args = SimpleNamespace(kind="deposit_reminder", ref="31-130127", row="5", replaces="", repeat=False, body=path)
+        emi.check_fresh_reminder_text(args)  # just written
+        os.utime(path, (time.time() - 7 * 3600,) * 2)
+        with self.assertRaises(emi.Refused):
+            emi.check_fresh_reminder_text(args)
+
+    def test_each_reminder_has_its_own_file(self):
+        r = due([row(5)], FakeMail(), now=datetime(2026, 11, 4, 9, 0, tzinfo=VN))
+        self.assertIn("emi-work/out/31-130127-deposit-20261104-r1.txt",
+                      payments.render(r, datetime(2026, 11, 4, 9, 0, tzinfo=VN)))

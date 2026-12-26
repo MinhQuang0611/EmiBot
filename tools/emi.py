@@ -96,6 +96,7 @@ import json
 import mimetypes
 import re
 import os
+import time
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -2547,6 +2548,21 @@ def run_zalo_notes(args, out=print):
     return hits
 
 
+REMINDER_TEXT_MAX_AGE = 6 * 3600
+
+
+def check_fresh_reminder_text(args):
+    """A reminder's text is written for this run, from the payments-due line (26/12: job 3 sent Victoria DMC's and
+    Asian Classic's follow-ups with the first reminder's files of 09/11 and 09/12, and failed on Azart, which had no
+    old file)."""
+    if args.kind not in REMINDERS or not getattr(args, "body", None) or not os.path.exists(args.body):
+        return
+    age = time.time() - os.path.getmtime(args.body)
+    if age > REMINDER_TEXT_MAX_AGE:
+        raise Refused(f"{args.body} was written {age / 3600:.0f} h ago: an old reminder's text. Write this reminder "
+                      f"now from the payments-due line (amount, deadline, REPEAT form) into the file it names")
+
+
 def check_reminder(st, args):
     """A payment reminder: --ref and --row from payments-due; a second or third one for the same deadline only with
     --repeat, 48 hours after the last, at most payments.MAX_REMINDERS (Karen 26/12: one reminder, then silence)."""
@@ -2554,6 +2570,7 @@ def check_reminder(st, args):
         return
     if not (args.ref and args.row):
         raise Refused(f"a {args.kind} draft needs --ref and --row: take them from payments-due")
+    check_fresh_reminder_text(args)
     entry = st.data["reminders"].get(f"{args.ref}|{args.kind.split('_')[0]}")
     if not entry or _replaces(args):
         return

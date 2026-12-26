@@ -882,10 +882,10 @@ def render(result, now):
             rep = " --repeat" if i.get("repeat") else ""
             if s.get("new"):
                 out.append(f"  draft-new {s['id']} {','.join(s['to'])} \"PAYMENT REMINDER #{i['group']} - {i['ref']}\" "
-                           f"emi-work/out/{_safe(i['ref'])}-{i['which']}.txt{cc} --kind {kind} --ref \"{i['ref']}\" "
+                           f"emi-work/out/{_safe(i['ref'])}-{i['which']}-{now:%Y%m%d}-r{i.get('repeat') or 1}.txt{cc} --kind {kind} --ref \"{i['ref']}\" "
                            f"--row {i['row']}{rep}")
             else:
-                out.append(f"  draft-reply {s['id']} emi-work/out/{_safe(i['ref'])}-{i['which']}.txt --to "
+                out.append(f"  draft-reply {s['id']} emi-work/out/{_safe(i['ref'])}-{i['which']}-{now:%Y%m%d}-r{i.get('repeat') or 1}.txt --to "
                            f"{','.join(s['to'])}{cc} --kind {kind} --ref \"{i['ref']}\" --row {i['row']}{rep} --subject-suffix "
                            f"\"- PAYMENT REMINDER #{i['group']}\" (Vietnamese thread: \"- NHẮC THANH TOÁN #{i['group']}\")")
     for i in r["paid_no_row"]:
