@@ -23,11 +23,14 @@ NOW = datetime(2026, 11, 7, 15, 0, tzinfo=VN)
 
 
 class BackfillTest(unittest.TestCase):
-    def test_backfill_only_is_listed_not_chased(self):
-        r = due([backfill(1405)], FakeMail(), now=NOW)
-        self.assertEqual((r["remind"], r["no_confirmation"], r["overdue"]), ([], [], []))
-        self.assertEqual([i["ref"] for i in r["backfill"]], ["WWGDMC_VN_261115"])
-        self.assertIn("NOT CHASED, BACKFILL ONLY: 1", payments.render(r, NOW))
+    def test_backfill_only_is_chased_for_its_balance_read_first(self):
+        # since 26/12 (Karen: every case): no deposit chase months later, the balance 7 days before, read first
+        self.assertEqual(sum(len(b) for b in due([backfill(1405)], FakeMail(), now=NOW).values()), 0)
+        now = datetime(2027, 1, 5, 9, 0, tzinfo=VN)  # arrival 13/01, balance due 06/01
+        r = due([backfill(1405)], FakeMail(), now=now)
+        i = r["slip"][0]
+        self.assertEqual((i["which"], i["amount"], i["backfill"]), ("balance", 18000000, True))
+        self.assertIn("BACKFILL: the sheet has no payment record", payments.render(r, now))
 
     def test_ota_written_as_ta_is_not_even_listed(self):
         rows = [backfill(1443, company="CÔNG TY TNHH OHMYHOTEL&CO VN", booking_ref="V26062610072H01"),

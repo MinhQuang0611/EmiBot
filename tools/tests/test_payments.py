@@ -49,6 +49,12 @@ class FakeMail:
         return {"id": draft_id}
 
 
+class SentMail(FakeMail):
+    """Every reminder recorded has left Drafts (a person sent it, or it was auto-sent)."""
+    def get_draft(self, draft_id):
+        return None
+
+
 def due(rows, mail, st=None, now=None):
     st = st or State(tempfile.mktemp(suffix="-state.json"))
     return payments.due(rows, emi.booking_state, emi._parts, mail, st, MAILBOX,
@@ -126,9 +132,11 @@ class DepositTest(unittest.TestCase):
     def test_one_reminder_then_overdue(self):
         st = State(tempfile.mktemp(suffix="-state.json"))
         st.record_draft("d1", "31-130127", 5, "deposit_reminder")
-        r = due([row(5)], FakeMail(), st=st, now=datetime(2026, 11, 5, 9, 0, tzinfo=VN))
+        st.data["reminders"]["31-130127|deposit"]["drafted_at"] = "2026-11-04T02:00:00Z"  # 09:00 04/11
+        r = due([row(5)], SentMail(), st=st, now=datetime(2026, 11, 5, 9, 0, tzinfo=VN))
         self.assertEqual(r["remind"], [])
         self.assertEqual(len(r["overdue"]), 1)
+        self.assertIn("next reminder from 06/11 09:00", payments.render(r, datetime(2026, 11, 5, 9, 0, tzinfo=VN)))
 
     def test_a_late_first_reminder_still_goes(self):
         r = due([row(5)], FakeMail(), now=datetime(2026, 11, 8, 9, 0, tzinfo=VN))
@@ -576,3 +584,125 @@ class PlainTextDraftTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RepeatTest(unittest.TestCase):
+    """Karen 26/12, "Emi vẫn chưa hoàn thành việc chase payment": Footprint 30821 (deadline 06/11), Victoria DMC
+    30906 / 30907 (12/11) got one reminder each and then only "report to Karen" every day for six weeks."""
+    NOW = datetime(2026, 11, 8, 9, 0, tzinfo=VN)  # deposit deadline 04/11 10:00 passed
+
+    def st(self, drafted_at, count=1, draft="d1"):
+        st = State(tempfile.mktemp(suffix="-state.json"))
+        st.data["reminders"]["31-130127|deposit"] = {"draft_id": draft, "drafted_at": drafted_at, "count": count}
+        return st
+
+    def test_another_reminder_48_hours_after_the_last(self):
+        r = due([row(5)], SentMail(), st=self.st("2026-11-05T02:00:00Z"), now=self.NOW)
+        i = r["remind"][0]
+        self.assertEqual((i["repeat"], i["amount"]), (2, 9000000))
+        text = payments.render(r, self.NOW)
+        self.assertIn("REPEAT 2 of 3", text)
+        self.assertIn("--repeat", text)
+
+    def test_not_before_48_hours(self):
+        r = due([row(5)], SentMail(), st=self.st("2026-11-07T02:00:00Z"), now=self.NOW)
+        self.assertEqual((r["remind"], len(r["overdue"])), ([], 1))
+
+    def test_after_three_karen_decides(self):
+        r = due([row(5)], SentMail(), st=self.st("2026-11-05T02:00:00Z", count=3), now=self.NOW)
+        self.assertEqual((r["remind"], len(r["overdue"])), ([], 1))
+        self.assertIn("all 3 reminders went: Karen decides", payments.render(r, self.NOW))
+
+    def test_a_reminder_still_in_drafts_is_listed_not_doubled(self):
+        r = due([row(5)], FakeMail(), st=self.st("2026-11-05T02:00:00Z"), now=self.NOW)
+        self.assertEqual((r["remind"], r["overdue"], len(r["unsent"])), ([], [], 1))
+        self.assertIn("REMINDER NOT SENT", payments.render(r, self.NOW))
+
+    def test_a_denied_reminder_does_not_block_the_next(self):
+        st = self.st("2026-11-05T02:00:00Z", draft="pending-7")
+        st.data["reviews"]["7"] = {"draft_id": "pending-7", "status": "denied"}
+        self.assertEqual(len(due([row(5)], FakeMail(), st=st, now=self.NOW)["remind"]), 1)
+
+    def test_record_draft_counts(self):
+        st = State(tempfile.mktemp(suffix="-state.json"))
+        st.record_draft("d1", "31-130127", 5, "deposit_reminder")
+        st.record_draft("d2", "31-130127", 5, "deposit_reminder")
+        self.assertEqual(st.data["reminders"]["31-130127|deposit"]["count"], 2)
+
+    def test_draft_reply_needs_repeat_and_48_hours(self):
+        from types import SimpleNamespace
+        st = self.st("2020-01-01T00:00:00Z")
+        args = SimpleNamespace(kind="deposit_reminder", ref="31-130127", row="5", replaces="", repeat=False)
+        with self.assertRaises(emi.Refused):
+            emi.check_reminder(st, args)
+        args.repeat = True
+        emi.check_reminder(st, args)  # 48 h passed
+        st.data["reminders"]["31-130127|deposit"]["count"] = 3
+        with self.assertRaises(emi.Refused):
+            emi.check_reminder(st, args)
+        st = self.st(datetime.now(VN).isoformat())
+        with self.assertRaises(emi.Refused):
+            emi.check_reminder(st, args)
+
+
+class EveryoneOwingTest(unittest.TestCase):
+    """Karen 26/12 (via the dev, "cho cả các case khác đi"): Azart Technologies #32275 / #32371 (Direct, 132,200,000
+    owed), Odeon #28600 and Pegas #27570 (backfill only) arrived 27–31/12 with nothing chased and no line at all."""
+
+    def azart(self, **kw):
+        base = dict(channel_type="Direct", company="Azart Technologies", booking_ref="AERA Rotation 14 (27/12–30/12)",
+                    ezfolio_group_code="32275", arrival="27/12/2026", departure="30/12/2026", total_vnd="45000000",
+                    COD="", company_email="crew@azart.example", **{"Remaining amount": "45000000"})
+        return [row(3735, **{**base, **kw})]
+
+    def test_direct_company_chased_three_days_before_arrival_by_new_email(self):
+        mail = SentMail(sent_at=None, code="32275")
+        self.assertEqual(due(self.azart(), mail, now=datetime(2026, 12, 23, 8, 0, tzinfo=VN))["remind"], [])
+        r = due(self.azart(), mail, now=datetime(2026, 12, 24, 9, 0, tzinfo=VN))
+        i = r["remind"][0]
+        self.assertEqual((i["which"], i["amount"], i["deadline"]), ("balance", 45000000, "before check-in on 27/12/2026"))
+        text = payments.render(r, datetime(2026, 12, 24, 9, 0, tzinfo=VN))
+        self.assertIn("draft-new none crew@azart.example", text)
+        self.assertIn("--kind balance_reminder", text)
+        self.assertIn("DIRECT", text)
+
+    def test_no_address_is_a_line_not_silence(self):
+        r = due(self.azart(company_email=""), SentMail(sent_at=None, code="32275"),
+                now=datetime(2026, 12, 24, 9, 0, tzinfo=VN))
+        self.assertEqual(len(r["no_address"]), 1)
+        self.assertIn("NOT CHASED, NO ADDRESS", payments.render(r, datetime(2026, 12, 24, 9, 0, tzinfo=VN)))
+
+    def test_odeon_backfill_is_read_first_to_its_desk(self):
+        rows = [row(1546, action="EXISTING BOOKING", received_at="05/11/2026 19:46", channel_type="Tour operator",
+                    company="Công ty du lịch ODEON", booking_ref="1414479", ezfolio_group_code="28600",
+                    arrival="29/12/2026", departure="04/01/2027", total_vnd="13455000", COD="",
+                    **{"Remaining amount": ""})]
+        now = datetime(2026, 12, 26, 9, 0, tzinfo=VN)
+        r = due(rows, SentMail(sent_at=None, code="28600"), now=now)
+        i = r["slip"][0]
+        self.assertEqual((i["amount"], i["deadline"], i["passed"]), (13455000, "before 19/12/2026", True))
+        text = payments.render(r, now)
+        self.assertIn("BACKFILL", text)
+        self.assertIn("draft-new none vietnamreservations@odeontours.com", text)
+        self.assertIn("--cc vietnamaccounts@odeontours.com", text)
+
+    def test_pegas_backfill_seven_days_before(self):
+        rows = [row(1562, action="EXISTING BOOKING", received_at="05/11/2026 19:46", channel_type="Tour operator",
+                    company="PEGAS TOURISTIK", booking_ref="27570", ezfolio_group_code="27570",
+                    arrival="31/12/2026", departure="12/01/2027", total_vnd="26400000", COD="",
+                    **{"Remaining amount": ""})]
+        r = due(rows, SentMail(sent_at=None, code="27570"), now=datetime(2026, 12, 26, 9, 0, tzinfo=VN))
+        i = r["slip"][0]
+        self.assertEqual((i["party"], i["deadline"]), ("Pegas", "before 24/12/2026"))
+        self.assertEqual(i["sent"]["to"], ["reservation.vtm@pegast.com"])
+
+    def test_never_chased(self):
+        now = datetime(2026, 12, 26, 9, 0, tzinfo=VN)
+        for kw in (dict(channel_type="Tour operator", company="Anex", COD="Per ANEX contract"),
+                   dict(channel_type="OTA", company="Booking.com"),
+                   dict(channel_type="TA", company="Mytour"),
+                   dict(channel_type="Direct", company="WALK-IN"),
+                   dict(channel_type="Direct", company="Guest", COD="Paid in full at booking")):
+            r = due([row(9, arrival="29/12/2026", departure="31/12/2026", company_email="x@y.example", **kw)],
+                    SentMail(), now=now)
+            self.assertEqual(sum(len(b) for b in r.values()), 0, kw)

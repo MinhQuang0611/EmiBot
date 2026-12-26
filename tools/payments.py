@@ -7,8 +7,9 @@ The deposit clock starts when the confirmation really left sales@, so everything
 message from the mailbox that carries the booking's group code. People also confirm from Outlook, so Emi's own draft
 records aren't enough, and a code exists only once the booking is built, so no earlier mail can carry it.
 
-Tour operators pay under their contract and OTAs are paid by the OTA: never chased. Direct guests pay 100% before
-check-in and have no reminder rule (docs/rate-knowledge/direct.md).
+Since 26/12 every built booking that still owes money is chased (rule()): TA by its deposit and balance, tour
+operators by their contract's date, direct guests and companies before check-in. Never chased: OTAs and B2B sites
+(VCC), Anex (credit after check-out), walk-ins.
 """
 import re
 import unicodedata
@@ -325,14 +326,54 @@ def own_state(rows, ref, parts_of):
     return state
 
 
+# Who pays when (Karen 26/12, "Emi vẫn chưa hoàn thành việc chase payment"; the dev: "cho cả các case khác đi chứ đừng
+# tôi bảo case nào mới sửa case đó"). Until then only TA and Odeon were chased; Azart Technologies #32275 / #32371
+# (Direct, 132,200,000 owed, arriving 27/12 and 30/12), Odeon #28600 and Pegas #27570 (known only from the backfill)
+# were skipped with no line at all, and each overdue booking got one reminder and then silence. Now every built booking
+# that still owes money is chased. TA keeps its 48-hour deposit + 7-day balance; everyone else pays 100% by the date
+# its contract gives (tour-operators.md, Payment dates); direct guests and companies before check-in
+# (docs/rate-knowledge/direct.md). Never chased: OTAs and B2B sites (VCC), Anex (credit after check-out), walk-ins
+# (they pay at the desk), a COD saying prepaid / card guarantee / paid in full.
+DUE_DAYS = {"Odeon": 10, "Pegas": 7, "Crystal Bay": 3, "Selfie": 7}
+TOUR_OPERATOR_DAYS = 7   # a tour operator without a payment date of its own
+DIRECT_REMIND_DAYS = 3   # direct: 100% before check-in, the reminder 3 days before arrival
+CREDIT_AFTER_STAY = ("Anex",)
+REPEAT_EVERY = timedelta(hours=48)  # deadline passed and still nothing: another reminder every 48 hours …
+MAX_REMINDERS = 3                   # … up to 3 in all, then OVERDUE for Karen (call the agency, release)
+NOT_OWED_COD = re.compile(r"prepaid|card guarantee|paid in full|cancel", re.I)
+
+
+def rule(head):
+    """How a booking is chased: ('TA', None, None), (party, days before arrival the money is due, days before that
+    date the reminder goes), or None (never chased)."""
+    company = head.get("company") or ""
+    channel = (head.get("channel_type") or "").strip()
+    canon = schema.canonical_company(company) or ""
+    if ota_company(company) or channel == "OTA":
+        return None
+    if canon in CREDIT_AFTER_STAY or any(f" {c.lower()} " in f" {company.lower()} " for c in CREDIT_AFTER_STAY):
+        return None
+    if "walk" in company.lower() or "walk" in channel.lower():
+        return None
+    if odeon(head):
+        return ("Odeon", DUE_DAYS["Odeon"], 1)
+    if canon in DUE_DAYS:
+        return (canon, DUE_DAYS[canon], 1)
+    if channel == "TA":
+        return ("TA", None, None)
+    if channel.startswith("Tour operator"):
+        return (canon or company.strip() or "Tour operator", TOUR_OPERATOR_DAYS, 1)
+    return ("Direct", 0, DIRECT_REMIND_DAYS)
+
+
 def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
-    """Sorted by arrival. remind: reminders to draft now. slip: looks paid, read it first. no_confirmation: built, but
-    no mail with the group code. overdue: deadline passed and its one reminder already went. short_notice: no longer
-    filled (Karen 23/12: a short-notice booking is chased at its full-payment deadline). paid_unsent: a reminder in Drafts for a booking paid since. backfill: a
-    TA booking known only from the EZFOLIO backfill, not chased (no payment record on the sheet). cache: the
-    confirmations already found (find_confirmation)."""
-    out = {"remind": [], "slip": [], "no_confirmation": [], "overdue": [], "short_notice": [], "paid_unsent": [], "paid_no_row": [],
-           "backfill": []}
+    """Sorted by arrival. remind: reminders to draft now. slip: looks paid (or a backfill booking with no payment record
+    on the sheet), read it first. no_confirmation: built, but no mail with the group code. no_address: due, but no
+    address to send the reminder to. overdue: deadline passed, its reminders went (the next one's time, or all 3 went).
+    unsent: the last reminder still sits in Drafts. paid_unsent: a reminder in Drafts for a booking paid since.
+    paid_no_row: sales@'s own mail says it is paid. cache: the confirmations already found (find_confirmation)."""
+    out = {"remind": [], "slip": [], "no_confirmation": [], "no_address": [], "overdue": [], "unsent": [],
+           "short_notice": [], "paid_unsent": [], "paid_no_row": [], "backfill": []}
     soon = now + lookahead(now)
     # A CHANGE written with the group code as its ref (06–07/11, before sheet-append rewrote it) split a booking in
     # two: "30124" (row 1662, 07/11 14:15, deposit 800,000 open) is the older half of "AMARA 14-16/12" (row 1671,
@@ -348,23 +389,17 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
         ref = (state[0].get("booking_ref") or "").strip()
         if ref in named_refs and any(ref in _codes(r) for r in state):
             continue  # the group code as a ref: the same booking is chased under its own ref
+        backfill = False
         if any(r.get("action") == BACKFILL for r in state):
-            backfill = state
-            state = own_state(rows, (state[0].get("booking_ref") or "").strip(), parts_of)
-            if not state:
-                head = backfill[0]
-                arrival = operators._date(head.get("arrival"))
-                if (head.get("channel_type") == "TA" and not ota_company(head.get("company"))
-                        and not operators.cancelled(backfill) and arrival and arrival > now.date()):
-                    out["backfill"].append({"ref": (head.get("booking_ref") or "").strip(), "row": head["_row"],
-                                            "company": head.get("company", ""), "arrival": arrival})
-                continue
+            own = own_state(rows, ref, parts_of)
+            # known only from the EZFOLIO backfill (no COD, no payment columns): chased all the same (Odeon #28600,
+            # Pegas #27570, 26/12), but read first, since a payment may have come before the sheet existed
+            state, backfill = (own, False) if own else (state, True)
         head = state[0]
         ref = (head.get("booking_ref") or "").strip()
         arrival = operators._date(head.get("arrival"))
-        is_odeon = odeon(head)
-        if (head.get("channel_type") != "TA" and not is_odeon) or ota_company(head.get("company")) \
-                or operators.cancelled(state) or not arrival or arrival <= now.date():
+        how = rule(head)
+        if how is None or operators.cancelled(state) or not arrival or arrival <= now.date():
             continue
         if (head.get("status") or "").strip() == "Tentative":
             continue
@@ -375,16 +410,18 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
             continue  # not built: nobody has been told to pay yet
         paid = paid_of(hits, state)
         item = {"ref": ref, "row": head["_row"], "company": head.get("company", ""), "group": code, "total": total,
-                "paid": paid, "arrival": arrival, "cod": head.get("COD", "")}
+                "paid": paid, "arrival": arrival, "cod": head.get("COD", ""), "backfill": backfill, "party": how[0]}
         if paid >= total:
             _flag_paid(st, mail, item, "deposit", out)
             _flag_paid(st, mail, item, "balance", out)
             continue
         cod = (head.get("COD") or "").strip()
-        if cod.lower().startswith(("n/a", "paid in full")):
+        if NOT_OWED_COD.search(cod):
             continue
-        if is_odeon:
-            _odeon_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arrival, cache, out)
+        if how[0] == "TA" and backfill:
+            how = ("TA", BALANCE_DAYS, 1)  # the deposit's 48 hours are long gone: the balance, 100% of what is open
+        if how[0] != "TA" or backfill:
+            _contract_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arrival, how, head, cache, out)
             continue
         full = cod.lower().startswith("full payment")
         fixed = fixed_deadline(cod)
@@ -447,20 +484,48 @@ def due(rows, state_of, parts_of, mail, st, mailbox, now, cache=None):
     return out
 
 
+def _still_in_drafts(st, mail, entry):
+    """The last reminder never left: a Telegram draft nobody accepted, or an auto-send held in Drafts."""
+    draft = str(entry.get("draft_id") or "")
+    n = st.review_by_draft(draft)
+    if n is not None and st.data["reviews"][n].get("status") == "denied":
+        return False  # a person turned it down: not waiting in Drafts
+    if draft.startswith("pending-"):
+        return True
+    try:
+        return mail.get_draft(draft) is not None
+    except Exception:  # noqa: BLE001 — can't tell: not counted as unsent, the next run looks again
+        return False
+
+
 def _place(st, mail, item, code, mailbox, out, cache=None, now=None):
-    """A reminder due now: overdue when its one reminder already went, read first when a slip may be in, else remind.
-    Before either: sales@'s own mail saying the money is in (INTERLUX 32162) → paid_no_row, the row is what's missing."""
+    """A reminder due now. Before anything: sales@'s own mail saying the money is in (INTERLUX 32162) → paid_no_row.
+    A reminder already went for this deadline: nothing before the deadline; after it, another every 48 hours up to 3
+    (Karen 26/12: one reminder then "report to Karen" left Footprint 30821 unchased from 06/11), and an unsent one in
+    Drafts is listed, never doubled. Then read first when a slip may be in (or the sheet has no payment record), else
+    remind."""
     ours = _ours_paid(st, mail, item, code, mailbox, cache, now)
     if ours:
         out["paid_no_row"].append(dict(item, ours=ours))
         return
-    if st.reminder_drafted(item["ref"], item["which"]):
-        if item["passed"]:
-            out["overdue"].append(item)
-        return
     sent = item["sent"]
-    sent["slips"] = slips_since(mail, code, mailbox, sent["sent_at"])  # only for a reminder about to go
-    out["slip" if sent["slips"] else "remind"].append(item)
+    since = sent["sent_at"]
+    entry = st.data["reminders"].get(f"{item['ref']}|{item['which']}")
+    if entry:
+        if not item["passed"]:
+            return
+        n, last = entry.get("count", 1), _when(entry["drafted_at"])
+        if _still_in_drafts(st, mail, entry):
+            out["unsent"].append(dict(item, reminders=n, last=last, review=st.review_by_draft(entry["draft_id"])))
+            return
+        if n >= MAX_REMINDERS or (now and now - last < REPEAT_EVERY):
+            out["overdue"].append(dict(item, reminders=n, last=last,
+                                       next_at=None if n >= MAX_REMINDERS else last + REPEAT_EVERY))
+            return
+        item["repeat"], item["last"] = n + 1, last
+        since = max(since, last)
+    sent["slips"] = slips_since(mail, code, mailbox, since)  # only for a reminder about to go
+    out["slip" if sent["slips"] or item.get("backfill") else "remind"].append(item)
 
 
 OWN_MAIL_EVERY = timedelta(hours=6)
@@ -480,21 +545,52 @@ def _ours_paid(st, mail, item, code, mailbox, cache, now):
     return hits
 
 
-def _odeon_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arrival, cache, out):
-    """Odeon: 100% by the proforma's due date, 10 days before check-in; one balance reminder from 09:00 the day
-    before, to the confirmation's Odeon addresses (vietnamreservations@ + vietnamaccounts@)."""
-    due_day = arrival - timedelta(days=ODEON_DAYS)
-    if soon < datetime.combine(due_day - timedelta(days=1), time(9), tzinfo=VN):
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def booking_address(mail, head, party, ref, code):
+    """Where a reminder goes when sales@ never mailed the group code (a booking from before the sheet, one Karen gave
+    in chat): the operator's own desk (operators.py), else the email on the booking's row. A new email, `about` = the
+    newest mail naming the booking (the draft's source), else 'none'. None when there is no address."""
+    op = operators.OPERATORS.get(party) or {}
+    to = list(op.get("confirm_to") or op.get("reply_to") or op.get("invoice_to") or ())
+    if not to:
+        to = [a for a in EMAIL.findall(head.get("company_email") or "")
+              if not is_internal(a) and not re.search(r"no-?reply", a, re.I)][:2]
+    if not to:
+        return None
+    about = "none"
+    try:
+        found = mail.search(ref, top=5) or mail.search(code, top=5)
+        about = found[0]["id"] if found else "none"
+    except Exception:  # noqa: BLE001 — the source is only for the record
+        pass
+    got = operators._date((head.get("received_at") or "").split(" ")[0])
+    since = datetime.combine(got, time(0), tzinfo=VN) if got else datetime(2026, 10, 1, tzinfo=VN)
+    return {"id": about, "sent_at": since, "to": to[:1], "cc": to[1:], "new": True}
+
+
+def _contract_due(st, mail, item, code, mine, mailbox, now, soon, paid, total, arrival, how, head, cache, out):
+    """100% by a fixed day before arrival (Odeon 10, Pegas 7, Selfie 7, Crystal Bay 3, other tour operators 7, direct
+    on the day: tour-operators.md, direct.md), reminded from 09:00 `ahead` days before it: on our confirmation's thread,
+    or a new email to the operator's desk / the booking's email when sales@ never mailed the group code."""
+    party, days, ahead = how
+    due_day = arrival - timedelta(days=days)
+    if soon < datetime.combine(due_day - timedelta(days=ahead), time(9), tzinfo=VN):
         return
     if item["ref"] in st.data["confirmation_holds"]:
         out["no_confirmation"].append(dict(item, why="confirmation held: job 2 and Karen settle it"))
         return
     sent = find_confirmation(mail, code, mailbox, mine, cache=cache, slips=False)
     if sent is None:
-        out["no_confirmation"].append(item)
+        sent = booking_address(mail, head, party, item["ref"], code)
+    if sent is None:
+        out["no_address"].append(dict(item, why=f"{party}: no mail from sales@ with the group code and no email on "
+                                                f"the row; a person chases by phone / WhatsApp"))
         return
-    item.update(which="balance", odeon=True, amount=total - paid, deadline=f"before {due_day:%d/%m/%Y}",
-                passed=now.date() > due_day, sent=sent)
+    deadline = f"before check-in on {arrival:%d/%m/%Y}" if days == 0 else f"before {due_day:%d/%m/%Y}"
+    item.update(which="balance", odeon=party == "Odeon", amount=total - paid, deadline=deadline,
+                passed=now.date() > due_day if days else False, sent=sent)
     _place(st, mail, item, code, mailbox, out, cache, now)
 
 
@@ -751,39 +847,67 @@ def _safe(ref):
 def render(result, now):
     r = result
     out = [f"PAYMENTS {now:%d/%m/%Y %H:%M}: {len(r['remind'])} reminder(s) to draft, {len(r['slip'])} to read first, "
-           f"{len(r['overdue'])} overdue after their reminder, {len(r['paid_no_row'])} paid in our own mail with no row"]
+           f"{len(r['overdue'])} overdue after their reminder, {len(r.get('unsent', []))} reminder(s) still unsent in Drafts, "
+           f"{len(r.get('no_address', []))} with no address, {len(r['paid_no_row'])} paid in our own mail with no row"]
     for label, bucket in (("REMIND", r["remind"]), ("READ FIRST", r["slip"])):
         for i in bucket:
             s = i["sent"]
-            late = " LATE: deadline already passed, the reminder never went" if i["passed"] else ""
+            late = " LATE: deadline already passed, the reminder never went" if i["passed"] and not i.get("repeat") else ""
+            if i.get("repeat"):
+                late += (f" | REPEAT {i['repeat']} of {MAX_REMINDERS}: deadline passed, the last reminder went "
+                         f"{i['last']:%d/%m %H:%M} and nothing came: a follow-up, email-templates.md 4a Follow-up")
             if i.get("full"):
                 late += (" | FULL PAYMENT: the confirmation asked 100% by this deadline: the reminder asks the whole "
                          "amount due (100%), email-templates.md 4a")
             if i.get("odeon"):
                 late += (" | ODEON: 100% under the contract, due 10 days before check-in (proforma HAYA - "
                          f"{i['group']}); English, no bank block change, email-templates.md 4a Odeon")
+            elif i.get("party") not in (None, "TA"):
+                late += (f" | {i['party'].upper()}: 100% of what is open, " + ("before check-in (direct)" if
+                         i["party"] == "Direct" else "under its contract") + ", email-templates.md 4a")
+            if i.get("backfill"):
+                late += (" | BACKFILL: the sheet has no payment record for this booking: mail-find "
+                         f"{i['group']} and mail-find {i['ref']} first; a payment found → its CHANGE row, no reminder")
             kind = f"{i['which']}_reminder"
+            when = ("no mail from sales@ with the group code: a new email to " + ", ".join(s["to"] + s["cc"])
+                    if s.get("new") else f"confirmation sent {s['sent_at']:%d/%m/%Y %H:%M}")
             out.append(f"{label} {i['which']} | {i['company']} | ref {i['ref']} | row {i['row']} | group #{i['group']} | "
                        f"total {money(i['total'])} | paid {money(i['paid'])} | amount due {money(i['amount'])} | "
-                       f"deadline {i['deadline']} | confirmation sent {s['sent_at']:%d/%m/%Y %H:%M}{late}")
-            if label == "READ FIRST":
+                       f"deadline {i['deadline']} | {when}{late}")
+            if label == "READ FIRST" and s.get("slips"):
                 out.append(f"  mail with an attachment since the confirmation, may be the payment: show "
                            f"{' , show '.join(s['slips'])}. A slip → the usual CHANGE row + forward-slip, no reminder. "
                            f"Not a slip → the reminder below")
             cc = f" --cc {','.join(s['cc'])}" if s["cc"] else ""
-            out.append(f"  draft-reply {s['id']} emi-work/out/{_safe(i['ref'])}-{i['which']}.txt --to "
-                       f"{','.join(s['to'])}{cc} --kind {kind} --ref \"{i['ref']}\" --row {i['row']} --subject-suffix "
-                       f"\"- PAYMENT REMINDER #{i['group']}\" (Vietnamese thread: \"- NHẮC THANH TOÁN #{i['group']}\")")
+            rep = " --repeat" if i.get("repeat") else ""
+            if s.get("new"):
+                out.append(f"  draft-new {s['id']} {','.join(s['to'])} \"PAYMENT REMINDER #{i['group']} - {i['ref']}\" "
+                           f"emi-work/out/{_safe(i['ref'])}-{i['which']}.txt{cc} --kind {kind} --ref \"{i['ref']}\" "
+                           f"--row {i['row']}{rep}")
+            else:
+                out.append(f"  draft-reply {s['id']} emi-work/out/{_safe(i['ref'])}-{i['which']}.txt --to "
+                           f"{','.join(s['to'])}{cc} --kind {kind} --ref \"{i['ref']}\" --row {i['row']}{rep} --subject-suffix "
+                           f"\"- PAYMENT REMINDER #{i['group']}\" (Vietnamese thread: \"- NHẮC THANH TOÁN #{i['group']}\")")
     for i in r["paid_no_row"]:
         mails = ", ".join(f"show {m['id']} ({m['sent_at']:%H:%M %d/%m})" for m in i["ours"])
         out.append(f"PAID IN OUR OWN MAIL, NO ROW | {i['company']} | ref {i['ref']} | row {i['row']} | group "
                    f"#{i['group']} | {i['which']} {money(i['amount'])}: sales@ told the agency the payment is in "
                    f"({mails}). Write the payment CHANGE row (Payment 1/2 = the amount that mail states, its date), "
                    f"no reminder")
+    for i in r.get("unsent", []):
+        out.append(f"REMINDER NOT SENT | {i['company']} | ref {i['ref']} | group #{i['group']} | amount due "
+                   f"{money(i['amount'])} | deadline {i['deadline']}: reminder #{i.get('review') or '?'} of "
+                   f"{i['last']:%d/%m %H:%M} is still in Drafts, never sent. Report line first: a person sends it "
+                   f"(or deny it); no new reminder on top of it")
     for i in r["overdue"]:
+        nxt = (f"next reminder from {i['next_at']:%d/%m %H:%M}" if i.get("next_at") else
+               f"all {MAX_REMINDERS} reminders went: Karen decides (call the agency, release); nothing cancelled")
         out.append(f"OVERDUE {i['which']} | {i['company']} | ref {i['ref']} | row {i['row']} | group #{i['group']} | "
-                   f"amount due {money(i['amount'])} | deadline {i['deadline']}: reminder already drafted. Report to "
-                   f"Karen; nothing cancelled, no second reminder")
+                   f"amount due {money(i['amount'])} | deadline {i['deadline']}: {i.get('reminders', 1)} reminder(s) "
+                   f"sent, last {i['last']:%d/%m %H:%M}; {nxt}")
+    for i in r.get("no_address", []):
+        out.append(f"NOT CHASED, NO ADDRESS | {i['company']} | ref {i['ref']} | group #{i['group']} | unpaid "
+                   f"{money(i['total'] - i['paid'])} | arrival {i['arrival']:%d/%m/%Y}: {i['why']}")
     for i in r["short_notice"]:
         out.append(f"SHORT NOTICE | {i['company']} | ref {i['ref']} | row {i['row']} | group #{i['group']} | "
                    f"unpaid {money(i['total'] - i['paid'])} | arrival {i['arrival']:%d/%m/%Y}: "

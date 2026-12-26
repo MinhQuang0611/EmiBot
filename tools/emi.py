@@ -2547,18 +2547,34 @@ def run_zalo_notes(args, out=print):
     return hits
 
 
+def check_reminder(st, args):
+    """A payment reminder: --ref and --row from payments-due; a second or third one for the same deadline only with
+    --repeat, 48 hours after the last, at most payments.MAX_REMINDERS (Karen 26/12: one reminder, then silence)."""
+    if args.kind not in REMINDERS:
+        return
+    if not (args.ref and args.row):
+        raise Refused(f"a {args.kind} draft needs --ref and --row: take them from payments-due")
+    entry = st.data["reminders"].get(f"{args.ref}|{args.kind.split('_')[0]}")
+    if not entry or _replaces(args):
+        return
+    if not getattr(args, "repeat", False):
+        raise Refused(f"{args.ref} already had its {args.kind}: the next one only when payments-due prints it with "
+                      f"--repeat (48 hours after the last, at most {payments.MAX_REMINDERS})")
+    if entry.get("count", 1) >= payments.MAX_REMINDERS:
+        raise Refused(f"{args.ref}: all {payments.MAX_REMINDERS} reminders went for this deadline: OVERDUE, Karen decides")
+    last = datetime.fromisoformat(entry["drafted_at"].replace("Z", "+00:00"))
+    if datetime.now(timezone.utc) - last < payments.REPEAT_EVERY - timedelta(hours=1):
+        raise Refused(f"{args.ref}: the last {args.kind} went {last.astimezone(VN):%d/%m %H:%M}; the next one 48 hours "
+                      f"after it")
+
+
 def draft_reply(mail, st, args, tg=None, out=print, text=None, rows=None, make_invoice=None):
     """text: the body made by the command itself (ota-note); otherwise read from args.body.
     rows: callable giving the intake rows (the command passes it), for the bank-details check.
     make_invoice: ref -> path of our proforma PDF or None (--kind invoice; the command passes _auto_invoice)."""
     if args.kind == "confirmation" and not (args.ref and args.row):
         raise Refused("a confirmation draft needs --ref and --row")
-    if args.kind in REMINDERS:
-        if not (args.ref and args.row):
-            raise Refused(f"a {args.kind} draft needs --ref and --row: take them from payments-due")
-        if st.reminder_drafted(args.ref, args.kind.split("_")[0]) and not _replaces(args):
-            raise Refused(f"{args.ref} already had its {args.kind}: one reminder per deadline. Overdue → report to "
-                          f"Karen (confirmation-replies.md)")
+    check_reminder(st, args)
     if args.kind == "pickup":
         check_pickup_decided(st, args.ref)
     check_not_stop_sales(args.kind)
@@ -4214,12 +4230,14 @@ def draft_new(mail, st, args, tg=None, out=print):
         raise Refused("a confirmation goes through draft-confirmation (it checks the EZFOLIO PDF): "
                       "draft-confirmation <message_id> <row> <body> --to … --subject … --attach …")
     check_not_stop_sales(args.kind, args.subject)
+    check_reminder(st, args)
     text = read_text(args.body)
     check_no_gaps(text, args.message_id)
     to, cc = new_recipients(args)
     files = read_pdfs(args.attach)
     older = check_one_open_draft(mail, st, "new", args.kind, args.ref, to, args.message_id, _replaces(args))
-    if telegram_first(tg):
+    auto = args.kind in REMINDERS and args.kind in auto_send_kinds()  # a reminder to a booking never mailed (26/12)
+    if telegram_first(tg) and not auto:
         n = review.propose(mail, st, tg, pending_store(), how="new", source=args.message_id, kind=args.kind,
                            ref=args.ref, row=int(args.row or 0), text=text, to=to, cc=cc, files=files,
                            new_subject=args.subject)
@@ -4233,9 +4251,12 @@ def draft_new(mail, st, args, tg=None, out=print):
         mail.add_attachment(d["id"], fname, fdata, content_type=ctype)
     _record(st, d, args)
     n = review.opened(mail, st, tg, d["id"], how="new", source=args.message_id, kind=args.kind, ref=args.ref,
-                      row=int(args.row or 0), text=text, to=to, cc=cc, attachments=[f[0] for f in files])
-    out(f"new email draft #{n} saved in Drafts: {d['id']}" + _to_line(to, cc))
+                      row=int(args.row or 0), text=text, to=to, cc=cc, attachments=[f[0] for f in files],
+                      notice=not auto)
     close_replaced(mail, st, tg, older, n, out=out)
+    if auto:
+        return auto_send(mail, st, tg, n, d, args, text, out=out)
+    out(f"new email draft #{n} saved in Drafts: {d['id']}" + _to_line(to, cc))
     return d
 
 
@@ -5424,6 +5445,8 @@ def parser():
                                                                 "'- PAYMENT REMINDER #30742'")
             s.add_argument("--attach", action="append", default=[],
                            help="--kind invoice: another PDF beside our proforma, e.g. the EZFOLIO confirmation")
+            s.add_argument("--repeat", action="store_true",
+                           help="payments-due's REPEAT line: the next reminder for a deadline already reminded")
         s.add_argument("--kind", default="reply" if name == "draft-reply" else "forward",
                        help="reply, forward, confirmation, cancellation, deposit_reminder, balance_reminder, "
                             "inquiry, request, pickup (airport pick-up answer, after 'pickup <ref>'), booking_status (a guest "
@@ -5437,7 +5460,7 @@ def parser():
         s.add_argument("--replaces", default="", help="older open draft(s) this one replaces, e.g. 12 or 12,14: moved to Deleted Items once this one is made")
     s = sub.add_parser("draft-attach"); s.add_argument("draft_id"); s.add_argument("file")
     s = sub.add_parser("draft-link", help="the Outlook link of open draft #n (read only)"); s.add_argument("n")
-    sub.add_parser("payments-due", help="TA deposits and balances: reminders to draft now, overdue, never confirmed")
+    sub.add_parser("payments-due", help="every booking that owes money: reminders to draft now, overdue, unsent, never confirmed")
     s = sub.add_parser("deposit-extension", help="agency asks to move its deposit deadline: the new deadline and COD")
     s.add_argument("--asked", required=True, help="when the request email came, DD/MM/YYYY HH:MM Vietnam time")
     s.add_argument("--wanted", help="the time they asked for, if they named one (date only = 17:00)")
@@ -5522,6 +5545,7 @@ def parser():
     s.add_argument("--ref", default=""); s.add_argument("--row", default="")
     s.add_argument("--attach", action="append", default=[], help="a PDF to attach")
     s.add_argument("--replaces", default="", help="older open draft(s) this one replaces, e.g. 12 or 12,14: moved to Deleted Items once this one is made")
+    s.add_argument("--repeat", action="store_true", help="payments-due's REPEAT line: the next reminder for a deadline already reminded")
     s = sub.add_parser("to-info", help="a tour operator's steps and what differs for it")
     s.add_argument("operator")
     s = sub.add_parser("to-price", help="price a tour operator booking from its own contract")

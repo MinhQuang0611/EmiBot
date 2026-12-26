@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from tools import emi, payments
 from tools.state import State
-from tools.tests.test_payments import AGENCY, FakeMail, MAILBOX, row
+from tools.tests.test_payments import AGENCY, FakeMail, MAILBOX, SentMail, row
 
 VN = timezone(timedelta(hours=7))
 
@@ -52,7 +52,10 @@ class FullPaymentTest(unittest.TestCase):
         r = due(self.ROWS, TextMail(**self.MAIL), datetime(2026, 12, 20, 9, 0, tzinfo=VN), st=st)
         self.assertTrue(r["remind"][0]["passed"])
         st.record_draft("d1", self.ROWS[0]["booking_ref"], 3435, "deposit_reminder")
-        r = due(self.ROWS, TextMail(**self.MAIL), datetime(2026, 12, 20, 10, 0, tzinfo=VN), st=st)
+        st.data["reminders"][f"{self.ROWS[0]['booking_ref']}|deposit"]["drafted_at"] = "2026-12-20T02:00:00Z"
+        mail = TextMail(**self.MAIL)
+        mail.get_draft = lambda _id: None  # it went
+        r = due(self.ROWS, mail, datetime(2026, 12, 20, 10, 0, tzinfo=VN), st=st)
         self.assertEqual((r["remind"], len(r["overdue"])), ([], 1))
 
     def test_vietnamese_line(self):
@@ -112,9 +115,12 @@ class OdeonTest(unittest.TestCase):
         r = due(self.rows(), m, datetime(2026, 12, 20, 9, 0, tzinfo=VN))
         self.assertEqual((r["remind"], [i["ref"] for i in r["slip"]]), ([], ["OV613LLPX_11_1"]))
 
-    def test_other_tour_operators_still_not_chased(self):
+    def test_other_tour_operators_chased_by_their_contract(self):
+        # Karen 26/12 via the dev: every case, not only the one named. Pegas pays 100% 7 days before check-in
         rows = self.rows(company="Pegas", booking_ref="11143917")
-        self.assertEqual(due(rows, self.mail(), datetime(2026, 12, 20, 9, 0, tzinfo=VN))["remind"], [])
+        self.assertEqual(due(rows, self.mail(), datetime(2026, 12, 16, 8, 0, tzinfo=VN))["remind"], [])
+        i = due(rows, self.mail(), datetime(2026, 12, 17, 9, 0, tzinfo=VN))["remind"][0]
+        self.assertEqual((i["party"], i["deadline"], i["odeon"]), ("Pegas", "before 18/12/2026", False))
 
 
 class ShortNoticeCodTest(unittest.TestCase):
@@ -206,5 +212,8 @@ class PaidInOurMailTest(unittest.TestCase):
     def test_the_agency_asking_us_to_charge_is_not_paid(self):
         st = State(tempfile.mktemp(suffix="-st.json"))
         st.record_draft("d1", "INTERLUX-02-06MAR2027", 3602, "deposit_reminder")
-        r = due(self.ROWS, self.Mail("Thank you for resending the card authorisation."), self.NOW, st=st)
+        st.data["reminders"]["INTERLUX-02-06MAR2027|deposit"]["drafted_at"] = "2026-12-22T09:00:00Z"
+        mail = self.Mail("Thank you for resending the card authorisation.")
+        mail.get_draft = lambda _id: None
+        r = due(self.ROWS, mail, self.NOW, st=st)
         self.assertEqual((len(r["overdue"]), r["paid_no_row"]), (1, []))

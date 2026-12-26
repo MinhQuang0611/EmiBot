@@ -156,8 +156,10 @@ class State:
                 self.data["confirmations"][f"{booking_ref}|{row}"]["awaiting_pdf"] = True
             self.checkpoint()
         elif kind in ("deposit_reminder", "balance_reminder"):
-            self.data["reminders"][f"{booking_ref}|{kind.split('_')[0]}"] = {"draft_id": draft_id,
-                                                                            "drafted_at": now_iso()}
+            key = f"{booking_ref}|{kind.split('_')[0]}"
+            # one more reminder for the same deadline (payments.REPEAT_EVERY, Karen 26/12): counted, the latest kept
+            count = (self.data["reminders"].get(key) or {}).get("count", 1) + 1 if key in self.data["reminders"] else 1
+            self.data["reminders"][key] = {"draft_id": draft_id, "drafted_at": now_iso(), "count": count}
 
     # --- person's review of each draft (Telegram: accept / deny / rewrite / info) ---
     def open_review(self, draft_id, **fields):
